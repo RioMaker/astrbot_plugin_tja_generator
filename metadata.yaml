@@ -1,11 +1,11 @@
 name: astrbot_plugin_tja_generator
 display_name: 太鼓谱面生成器
 desc: 在管理面板使用本地 Transformer 生成 8 小节太鼓谱面，可引用参考音频并下载 TJA。
-version: "0.2.1"
+version: "0.2.2"
 author: Rio
 repo: ""
 astrbot_version: ">=4.29.4,<5"
 views:
   - name: check
     target: plugin_page
-    title: 太鼓谱面生成器
+    title: TJA生成器
