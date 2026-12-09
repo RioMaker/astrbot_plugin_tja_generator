@@ -5,7 +5,14 @@
     "options": ["parameters", "audio"],
     "labels": ["仅输入参数和要求", "音频文件 + 参数和要求"],
     "default": "parameters",
-    "hint": "保存后，从侧栏打开「TJA生成器」生成并下载谱面。",
+    "hint": "保存后打开侧栏「TJA生成器」，在「本次输出」选择 TJA 或 TJA + MP4，再生成和下载。",
+    "obvious_hint": true
+  },
+  "render_video": {
+    "type": "bool",
+    "description": "默认导出谱面视频（MP4）",
+    "default": false,
+    "hint": "开启后，生成页默认选中「TJA + MP4」。也可以在生成页选择本次输出。MP4 需要服务端 FFmpeg。",
     "obvious_hint": true
   },
   "requirements": {
@@ -103,12 +110,5 @@
         "hint": "-1 为每次随机。填写 0～4294967295 可复现本版本的采样。"
       }
     }
-  },
-  "render_video": {
-    "type": "bool",
-    "description": "同时生成谱面视频",
-    "default": false,
-    "hint": "保存后，在「TJA生成器」点击生成谱面，即可预览并下载 MP4。需要 AstrBot 服务端安装 FFmpeg。",
-    "obvious_hint": true
   }
 }

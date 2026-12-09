@@ -1,6 +1,9 @@
 const bridge = window.AstrBotPluginView || window.AstrBotPluginPage;
 const checkButton = document.getElementById("check");
 const generateButton = document.getElementById("generate");
+const outputOptions = document.getElementById("output-options");
+const outputTja = document.getElementById("output-tja");
+const outputMp4 = document.getElementById("output-mp4");
 const downloadTemplateButton = document.getElementById("download");
 const downloadGeneratedButton = document.getElementById("download-generated");
 const result = document.getElementById("result");
@@ -23,8 +26,13 @@ function setStatus(message, error = false) {
 function setBusy(busy) {
   checkButton.disabled = busy;
   generateButton.disabled = busy || !report?.valid || Boolean(report.generation_error);
+  outputOptions.disabled = generateButton.disabled;
   downloadTemplateButton.disabled = busy || !report?.valid;
   downloadGeneratedButton.disabled = busy || !generated;
+}
+
+function updateGenerateLabel() {
+  generateButton.textContent = outputMp4.checked ? "生成 TJA 和 MP4" : "生成 TJA";
 }
 
 function showVideo(base64) {
@@ -62,7 +70,8 @@ async function checkSettings() {
     }
     document.getElementById("mode").textContent = report.mode === "audio" ? "音频 + 参数" : "仅参数";
     document.getElementById("audio").textContent = report.audio_name || "未使用";
-    document.getElementById("video").textContent = report.render_video ? "开启（MP4）" : "关闭";
+    (report.render_video ? outputMp4 : outputTja).checked = true;
+    updateGenerateLabel();
     document.getElementById("requirements").textContent = report.requirements || "未填写";
     preview.textContent = report.tja;
     previewTitle.textContent = "空白 TJA 模板";
@@ -76,11 +85,16 @@ async function checkSettings() {
   }
 }
 
+outputOptions.addEventListener("change", updateGenerateLabel);
+
 generateButton.addEventListener("click", async () => {
+  const renderVideo = outputMp4.checked;
   setBusy(true);
-  setStatus(report.render_video ? "正在生成谱面和 MP4…" : "正在用 Transformer 生成谱面…");
+  setStatus(renderVideo ? "正在生成谱面和 MP4…" : "正在用 Transformer 生成谱面…");
   try {
-    const { video_mp4: videoMp4, video_error: videoError, ...chart } = await bridge.apiPost("generate", {});
+    const { video_mp4: videoMp4, video_error: videoError, ...chart } = await bridge.apiPost("generate", {
+      render_video: renderVideo,
+    });
     generated = chart;
     preview.textContent = generated.tja;
     previewTitle.textContent = "生成的 TJA";

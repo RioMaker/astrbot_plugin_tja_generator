@@ -3,7 +3,7 @@ from base64 import b64encode
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.star import Context, Star, StarTools
-from astrbot.api.web import error_response, json_response, stream_response
+from astrbot.api.web import error_response, json_response, request, stream_response
 
 from .chart import ChartConfigError, ChartRequest
 from .first8 import FirstEightModel, GenerationOptions, InferenceBusyError
@@ -79,6 +79,12 @@ class TjaGenerator(Star):
     async def generate(self):
         try:
             chart = await self._read_request()
+            payload = await request.json(default={})
+            if not isinstance(payload, dict):
+                raise ChartConfigError("本次输出需要使用 JSON 对象。")
+            render_video = payload.get("render_video", chart.render_video)
+            if not isinstance(render_video, bool):
+                raise ChartConfigError("请选择是否同时导出 MP4。")
             options = GenerationOptions.from_config(self.config, chart)
             result = await asyncio.to_thread(self.model.generate, chart, options)
         except ChartConfigError as exc:
@@ -98,7 +104,7 @@ class TjaGenerator(Star):
             )
 
         bars = result.pop("bars")
-        if chart.render_video:
+        if render_video:
             try:
                 video = await asyncio.to_thread(render_mp4, chart, bars)
                 result["video_mp4"] = b64encode(video).decode("ascii")
