@@ -5,6 +5,7 @@ import unittest
 import wave
 from dataclasses import replace
 from importlib import import_module
+from io import BytesIO
 from pathlib import Path
 from shutil import which
 from struct import iter_unpack, pack
@@ -22,6 +23,35 @@ class PreviewTests(unittest.TestCase):
         settings = defaults(SCHEMA)
         settings["chart"]["bpm"] = 240
         self.chart = chart_module.ChartRequest.from_config(settings, ROOT, [])
+
+    def test_white_preview_draws_the_course_icon_and_actual_level(self):
+        from PIL import Image, ImageChops
+
+        def first_frame(course, level):
+            chart = replace(self.chart, course=course, level=level)
+            with BytesIO() as stream:
+                video._write_frames(stream, chart, BARS, 1)
+                stream.seek(0)
+                with Image.open(stream) as rendered:
+                    return rendered.convert("RGB")
+
+        oni = first_frame("Oni", 7)
+        edit = first_frame("Edit", 7)
+        red, _, blue = oni.getpixel((57, 264))
+        self.assertGreater(red - blue, 50)
+        red, _, blue = edit.getpixel((57, 264))
+        self.assertGreater(blue - red, 50)
+
+        star_red, star_green, star_blue = oni.getpixel((123, 247))
+        self.assertGreater(star_green - star_blue, 50)
+        self.assertGreater(star_red, star_green)
+        level_text = (140, 233, 215, 268)
+        level_ten = first_frame("Oni", 10)
+        self.assertIsNotNone(
+            ImageChops.difference(
+                oni.crop(level_text), level_ten.crop(level_text)
+            ).getbbox()
+        )
 
     def test_missing_encoder_has_an_actionable_error(self):
         with (

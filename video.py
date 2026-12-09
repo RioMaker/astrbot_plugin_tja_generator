@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import subprocess
 from bisect import bisect_right
-from math import ceil
+from math import ceil, cos, pi, sin
 from pathlib import Path
 from shutil import which
 from tempfile import TemporaryDirectory, TemporaryFile
@@ -24,44 +24,21 @@ AUDIO_FORMATS = {"ogg": "ogg", "wav": "wav", "mp3": "mp3", "flac": "flac", "m4a"
 ASSETS = Path(__file__).with_name("assets")
 PLAY_ART = ASSETS / "ourtaiko-play"
 TITLE_FONT = ASSETS / "resource-han-rounded" / "ResourceHanRoundedCN-Heavy.ttf"
-DON_COLOR = "#fb795e"
-KA_COLOR = "#62d0f5"
-NOTE_COLORS = {"1": DON_COLOR, "2": KA_COLOR, "3": DON_COLOR, "4": KA_COLOR}
+COURSE_ICONS = {
+    "Oni": ASSETS / "difficulty" / "oni.png",
+    "Edit": ASSETS / "difficulty" / "edit.png",
+}
+DON_COLOR = "#ec7859"
+KA_COLOR = "#68c9d0"
+LANE_X = 226
+LANE_TOP = 205
+LANE_HEIGHT = 121
+PIXELS_PER_BAR = 700
 _render_lock = Lock()
 
 
 class VideoRenderError(RuntimeError):
     """The chart is available, but its MP4 preview could not be rendered."""
-
-
-def _resize_panel(panel: Image.Image, width: int, height: int) -> Image.Image:
-    from PIL import Image
-
-    # Keep the rounded corners of the upstream nine-slice sprite.
-    source_x = (0, 32, panel.width - 32, panel.width)
-    source_y = (0, 32, panel.height - 32, panel.height)
-    output_x = (0, 25, width - 25, width)
-    output_y = (0, 25, height - 25, height)
-    output = Image.new("RGBA", (width, height))
-    for row in range(3):
-        for column in range(3):
-            tile = panel.crop(
-                (
-                    source_x[column],
-                    source_y[row],
-                    source_x[column + 1],
-                    source_y[row + 1],
-                )
-            )
-            size = (
-                output_x[column + 1] - output_x[column],
-                output_y[row + 1] - output_y[row],
-            )
-            output.paste(
-                tile.resize(size, Image.Resampling.LANCZOS),
-                (output_x[column], output_y[row]),
-            )
-    return output
 
 
 def _tinted_disc(disc: Image.Image, color: str) -> Image.Image:
@@ -83,26 +60,129 @@ def _fit_title(title: str, font: ImageFont.FreeTypeFont, width: int) -> str:
     return f"{text}…"
 
 
+def _note_sprites(disc: Image.Image) -> dict[str, Image.Image]:
+    from PIL import Image, ImageDraw
+
+    sprites = {}
+    for color, small, big in ((DON_COLOR, "1", "3"), (KA_COLOR, "2", "4")):
+        face = _tinted_disc(disc, color)
+        note = Image.new("RGBA", disc.size, "#fff8eb")
+        note.putalpha(disc.getchannel("A"))
+        inset = 6
+        face = face.resize(
+            (disc.width - 2 * inset, disc.height - 2 * inset), Image.Resampling.LANCZOS
+        )
+        note.alpha_composite(face, (inset, inset))
+        mark = ImageDraw.Draw(note)
+        if color == DON_COLOR:
+            mark.ellipse((54, 54, 74, 74), fill="#fff4dc")
+        else:
+            mark.polygon(((64, 50), (78, 64), (64, 78), (50, 64)), fill="#effcff")
+        sprites[small] = note.resize((43, 43), Image.Resampling.LANCZOS)
+        sprites[big] = note.resize((59, 59), Image.Resampling.LANCZOS)
+    return sprites
+
+
+def _white_layout(
+    chart: ChartRequest,
+    title_font: ImageFont.FreeTypeFont,
+    level_font: ImageFont.FreeTypeFont,
+    label_font: ImageFont.FreeTypeFont,
+) -> Image.Image:
+    from PIL import Image, ImageDraw, ImageOps
+
+    background = Image.new("RGBA", (WIDTH, HEIGHT), "#fdfdfc")
+    draw = ImageDraw.Draw(background)
+    lane_bottom = LANE_TOP + LANE_HEIGHT
+    draw.rectangle((0, LANE_TOP - 4, WIDTH - 1, lane_bottom + 4), fill="#18181b")
+    orange = ImageOps.colorize(
+        Image.linear_gradient("L").resize((LANE_X - 4, LANE_HEIGHT)),
+        "#e65b35",
+        "#f0a373",
+    )
+    background.paste(orange, (0, LANE_TOP))
+    for x in range(12, LANE_X - 14, 24):
+        draw.polygon(
+            (
+                (x, LANE_TOP),
+                (x + 9, LANE_TOP),
+                (x - 39, lane_bottom - 1),
+                (x - 48, lane_bottom - 1),
+            ),
+            fill="#eb8255",
+        )
+    draw.rounded_rectangle(
+        (23, 226, 92, 304), 13, fill="#fff5e5", outline="#703829", width=3
+    )
+
+    icon = COURSE_ICONS.get(chart.course)
+    if icon:
+        with Image.open(icon) as source:
+            badge = source.convert("RGBA")
+        bounds = (
+            badge.getchannel("A")
+            .point(lambda alpha: 255 if alpha >= 48 else 0)
+            .getbbox()
+        )
+        if bounds is None:
+            raise OSError("Empty difficulty icon")
+        badge = badge.crop(bounds)
+        badge.thumbnail((56, 60), Image.Resampling.LANCZOS)
+        background.alpha_composite(
+            badge, (57 - badge.width // 2, 265 - badge.height // 2)
+        )
+    else:
+        label = {"Easy": "简单", "Normal": "普通", "Hard": "困难"}[chart.course]
+        draw.text((57, 265), label, font=level_font, fill="#572937", anchor="mm")
+
+    star = []
+    for index in range(10):
+        angle = index * pi / 5 - pi / 2
+        radius = 13 if index % 2 == 0 else 6
+        star.append(
+            (123 + round(radius * cos(angle)), 249 + round(radius * sin(angle)))
+        )
+    draw.polygon(star, fill="#ffcd55", outline="#783d30", width=2)
+    draw.text(
+        (141, 249),
+        f"x {chart.level}",
+        font=level_font,
+        fill="#fff8ee",
+        stroke_width=1,
+        stroke_fill="#713929",
+        anchor="lm",
+    )
+    draw.text(
+        (111, 285), f"{chart.bpm:g} BPM", font=label_font, fill="#582b2a", anchor="lm"
+    )
+    draw.text(
+        (WIDTH // 2, 427),
+        _fit_title(chart.title, title_font, WIDTH - 96),
+        font=title_font,
+        fill="#fffdf6",
+        stroke_width=5,
+        stroke_fill="#262026",
+        anchor="mm",
+    )
+    return background
+
+
 def _write_frames(
     stream: BinaryIO, chart: ChartRequest, bars: list[str], frame_count: int
 ) -> None:
     from PIL import Image, ImageDraw, ImageFont
 
     try:
-        with Image.open(PLAY_ART / "room_bg.png") as source:
-            background = source.convert("RGBA").resize(
-                (WIDTH, HEIGHT), Image.Resampling.LANCZOS
-            )
-        with Image.open(PLAY_ART / "panel.png") as source:
-            panel = source.convert("RGBA")
         with Image.open(PLAY_ART / "disc.png") as source:
             disc = source.convert("RGBA")
-        title_font = ImageFont.truetype(str(TITLE_FONT), 37)
-        label_font = ImageFont.truetype(str(TITLE_FONT), 18)
-        number_font = ImageFont.truetype(str(TITLE_FONT), 29)
+        title_font = ImageFont.truetype(str(TITLE_FONT), 51)
+        level_font = ImageFont.truetype(str(TITLE_FONT), 23)
+        label_font = ImageFont.truetype(str(TITLE_FONT), 17)
+        background = _white_layout(chart, title_font, level_font, label_font)
     except OSError as exc:
         raise VideoRenderError("视频素材缺失或无法读取，请重新安装完整插件。") from exc
 
+    sprites = _note_sprites(disc)
     bar_length = 240 / chart.bpm
     notes = [
         (bar_index + slot / len(bar), note)
@@ -110,148 +190,43 @@ def _write_frames(
         for slot, note in enumerate(bar)
         if note != "0"
     ]
-    note_positions = [position for position, _ in notes]
-    lane_x, lane_y = 176, 237
-    lane_width, lane_height = 720, 136
-    hit_x, hit_y = 57, lane_height // 2
-    pixels_per_bar = 600
-    note_sprites = {}
-    for color, small_kind, big_kind in ((DON_COLOR, "1", "3"), (KA_COLOR, "2", "4")):
-        note = _tinted_disc(disc, color)
-        mark = ImageDraw.Draw(note)
-        if color == DON_COLOR:
-            mark.ellipse((54, 54, 74, 74), fill="#fff5e8")
-        else:
-            mark.polygon(((64, 50), (78, 64), (64, 78), (50, 64)), fill="#effaff")
-        note_sprites[small_kind] = note.resize((44, 44), Image.Resampling.LANCZOS)
-        note_sprites[big_kind] = note.resize((62, 62), Image.Resampling.LANCZOS)
-    idle_drum = _tinted_disc(disc, "#a396bc").resize(
-        (102, 102), Image.Resampling.LANCZOS
-    )
-    hit_drums = {
-        color: _tinted_disc(disc, color).resize(
-            idle_drum.size, Image.Resampling.LANCZOS
-        )
-        for color in (DON_COLOR, KA_COLOR)
-    }
-
-    background.alpha_composite(_resize_panel(panel, 888, 90), (36, 114))
-    background.alpha_composite(_resize_panel(panel, 888, 184), (36, 213))
-    background.alpha_composite(_resize_panel(panel, 888, 72), (36, 417))
-    layout = ImageDraw.Draw(background)
-    difficulty = {
-        "Easy": "简单",
-        "Normal": "普通",
-        "Hard": "困难",
-        "Oni": "鬼",
-        "Edit": "里",
-    }[chart.course]
-    layout.text(
-        (64, 157),
-        _fit_title(chart.title, title_font, 616),
-        font=title_font,
-        fill="#fff4e1",
-        anchor="lm",
-    )
-    layout.text(
-        (892, 146), f"{chart.bpm:g} BPM", font=number_font, fill="#ffe09f", anchor="rm"
-    )
-    layout.text(
-        (892, 177),
-        f"{difficulty}  Lv.{chart.level}",
-        font=label_font,
-        fill="#dfd0f5",
-        anchor="rm",
-    )
-    layout.text((895, 450), "击打", font=label_font, fill="#dfd0f5", anchor="rm")
-    lane_base = Image.new("RGBA", (lane_width, lane_height), "#170f2b")
+    positions = [position for position, _ in notes]
+    hit_x, hit_y = 61, LANE_HEIGHT // 2
+    lane_width = WIDTH - LANE_X
+    lane_base = Image.new("RGBA", (lane_width, LANE_HEIGHT), "#252629")
     lane_edges = ImageDraw.Draw(lane_base)
-    lane_edges.line((0, 1, lane_width, 1), fill="#ea985c", width=2)
-    lane_edges.line(
-        (0, lane_height - 2, lane_width, lane_height - 2), fill="#a9614f", width=2
+    lane_edges.rectangle((0, 0, lane_width - 1, 16), fill="#292a2e")
+    lane_edges.rectangle(
+        (0, LANE_HEIGHT - 15, lane_width - 1, LANE_HEIGHT - 1), fill="#222327"
     )
-    lane_edges.line((hit_x, hit_y, lane_width, hit_y), fill="#312744", width=2)
-    progress_width = 475
-    segment_width = progress_width / len(bars)
 
     for frame in range(frame_count):
         chart_position = (frame / FPS - LEAD_IN) / bar_length
         image = background.copy()
         lane = lane_base.copy()
-        draw_lane = ImageDraw.Draw(lane)
-        for beat in range(4 * len(bars) + 1):
-            x = round(hit_x + (beat / 4 - chart_position) * pixels_per_bar)
+        draw = ImageDraw.Draw(lane)
+        for bar in range(len(bars) + 1):
+            x = round(hit_x + (bar - chart_position) * PIXELS_PER_BAR)
             if hit_x <= x < lane_width:
-                is_bar = beat % 4 == 0
-                draw_lane.line(
-                    (x, 9, x, lane_height - 9),
-                    fill="#9b788e" if is_bar else "#493451",
-                    width=2 if is_bar else 1,
-                )
+                draw.line((x, 4, x, LANE_HEIGHT - 5), fill="#797a7c", width=2)
+        for radius, color, line_width in ((31, "#4d4e53", 2), (24, "#6b6b70", 3)):
+            draw.ellipse(
+                (hit_x - radius, hit_y - radius, hit_x + radius, hit_y + radius),
+                outline=color,
+                width=line_width,
+            )
 
-        played = bisect_right(note_positions, chart_position)
-        drum = idle_drum
-        ring = "#f8cf83"
-        if played:
-            age = (chart_position - note_positions[played - 1]) * bar_length
-            pulse = max(0.0, 1.0 - age / 0.17)
-            if pulse:
-                ring = NOTE_COLORS[notes[played - 1][1]]
-                drum = Image.blend(idle_drum, hit_drums[ring], pulse)
-                glow_radius = 32 + round(16 * (1 - pulse))
-                draw_lane.ellipse(
-                    (
-                        hit_x - glow_radius,
-                        hit_y - glow_radius,
-                        hit_x + glow_radius,
-                        hit_y + glow_radius,
-                    ),
-                    outline=ring,
-                    width=2,
-                )
-        draw_lane.ellipse(
-            (hit_x - 29, hit_y - 29, hit_x + 29, hit_y + 29), outline=ring, width=4
-        )
+        played = bisect_right(positions, chart_position)
         visible_end = bisect_right(
-            note_positions, chart_position + (lane_width - hit_x + 31) / pixels_per_bar
+            positions, chart_position + (lane_width - hit_x + 30) / PIXELS_PER_BAR
         )
         for index in range(visible_end - 1, played - 1, -1):
             position, kind = notes[index]
-            x = round(hit_x + (position - chart_position) * pixels_per_bar)
-            sprite = note_sprites[kind]
+            x = round(hit_x + (position - chart_position) * PIXELS_PER_BAR)
+            sprite = sprites[kind]
             radius = sprite.width // 2
             lane.alpha_composite(sprite, (x - radius, hit_y - radius))
-        image.alpha_composite(lane, (lane_x, lane_y))
-        image.alpha_composite(drum, (60, lane_y + hit_y - drum.height // 2))
-
-        draw = ImageDraw.Draw(image)
-        measure = min(len(bars), max(1, int(chart_position) + 1))
-        draw.text(
-            (62, 454),
-            f"小节 {measure} / {len(bars)}",
-            font=label_font,
-            fill="#f5e8fa",
-            anchor="lm",
-        )
-        for bar in range(len(bars)):
-            left = 173 + round(bar * segment_width)
-            right = 173 + round((bar + 1) * segment_width) - 4
-            draw.rounded_rectangle((left, 449, right, 459), radius=4, fill="#423458")
-            progress = min(1.0, max(0.0, chart_position - bar))
-            filled = round(progress * (right - left))
-            if filled > 0:
-                draw.rounded_rectangle(
-                    (left, 449, left + filled, 459), radius=4, fill="#ffc77c"
-                )
-        for x, color, syllable in ((680, DON_COLOR, "咚"), (739, KA_COLOR, "咔")):
-            draw.ellipse((x, 447, x + 13, 460), fill=color)
-            draw.text(
-                (x + 18, 454), syllable, font=label_font, fill="#f5e8fa", anchor="lm"
-            )
-        draw.text(
-            (845, 450), str(played), font=number_font, fill="#ffe09f", anchor="rm"
-        )
-        # A compressed frame stream keeps temporary files small with the full stage artwork.
+        image.alpha_composite(lane, (LANE_X, LANE_TOP))
         image.convert("RGB").save(stream, format="JPEG", quality=94, subsampling=0)
 
 
