@@ -60,14 +60,14 @@ class PreviewTests(unittest.TestCase):
         ):
             video.render_mp4(self.chart, BARS)
 
-    def test_hit_track_places_don_and_ka_at_their_note_times(self):
+    def test_hit_track_places_don_and_ka_in_a_partial_final_measure(self):
         import numpy as np
 
         rate = video.SAMPLE_RATE
-        chart = replace(self.chart, offset=17.0)
+        chart = replace(self.chart, beats=7, offset=17.0)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "hits.wav"
-            video._write_hit_track(path, chart, ["1020", "3040"], 4.0)
+            video._write_hit_track(path, chart, ["1020", "304"], 4.0)
             with wave.open(str(path), "rb") as recording:
                 self.assertEqual(recording.getframerate(), rate)
                 pcm = np.frombuffer(

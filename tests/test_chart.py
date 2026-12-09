@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from chart import ChartRequest
+from chart import ChartRequest, migrate_generation_settings
 
 SCHEMA = json.loads(
     (Path(__file__).resolve().parents[1] / "_conf_schema.json").read_text("utf-8")
@@ -38,7 +38,7 @@ class ChartConfigTests(unittest.TestCase):
         )
         self.config["requirements"] = "结尾增加连打\n#START"
         self.config["chart"].update(
-            title="夏祭　练习", bpm=150.5, level=7, measures=8, offset=-0.125
+            title="夏祭　练习", bpm=150.5, level=7, beats=32, offset=-0.125
         )
         chart = self.request()
         self.assertEqual(chart.requirements, self.config["requirements"])
@@ -48,6 +48,27 @@ class ChartConfigTests(unittest.TestCase):
             "TITLE:夏祭　练习\nBPM:150.5\nWAVE:\nOFFSET:-0.125\n\nCOURSE:Oni\nLEVEL:7\n\n"
             "#START\n" + "0,\n" * 8 + "#END\n",
         )
+
+    def test_partial_measure_preserves_requested_beat_count(self):
+        self.config["chart"]["beats"] = 7
+        chart = self.request()
+        self.assertEqual(chart.measures, 2)
+        self.assertTrue(
+            chart.blank_tja().endswith("#START\n0,\n#MEASURE 3/4\n0,\n#END\n")
+        )
+
+    def test_upgrade_preserves_legacy_length_and_difficulty(self):
+        settings = self.config["chart"]
+        settings["measures"] = 6
+        self.config["model"]["source_constant"] = 9.1
+        self.assertEqual(self.request().beats, 24)
+        self.assertTrue(migrate_generation_settings(self.config))
+        self.assertEqual(settings["beats"], 24)
+        self.assertEqual(settings["difficulty_constant"], 9.1)
+        settings.update(beats=32, difficulty_constant=0.0)
+        self.assertFalse(migrate_generation_settings(self.config))
+        self.assertEqual(settings["beats"], 32)
+        self.assertEqual(settings["difficulty_constant"], 0.0)
 
     def test_audio_requires_one_existing_nonempty_file(self):
         self.config["input_mode"] = "audio"
@@ -91,6 +112,9 @@ class ChartConfigTests(unittest.TestCase):
             ("level", True),
             ("measures", 0),
             ("measures", 257),
+            ("beats", 0),
+            ("beats", 1025),
+            ("beats", 7.5),
             ("bpm", 0),
             ("bpm", float("inf")),
             ("offset", float("nan")),
@@ -100,14 +124,15 @@ class ChartConfigTests(unittest.TestCase):
                 self.config["chart"][key] = value
                 self.request()
 
-    def test_all_configured_difficulties_and_numeric_slider_limits(self):
+    def test_all_configured_difficulties_and_numeric_limits(self):
         items = SCHEMA["chart"]["items"]
         for course in items["course"]["options"]:
             self.config["chart"]["course"] = course
             self.assertIn(f"COURSE:{course}\n", self.request().blank_tja())
-        for key in ("level", "measures"):
-            for limit in ("min", "max"):
-                self.config["chart"][key] = items[key]["slider"][limit]
-                self.assertEqual(
-                    getattr(self.request(), key), items[key]["slider"][limit]
-                )
+        for limit in ("min", "max"):
+            level = items["level"]["slider"][limit]
+            self.config["chart"]["level"] = level
+            self.assertEqual(self.request().level, level)
+        for beats in (1, 1024):
+            self.config["chart"]["beats"] = beats
+            self.assertEqual(self.request().beats, beats)

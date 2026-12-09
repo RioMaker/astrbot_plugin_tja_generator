@@ -5,7 +5,7 @@ from astrbot.api import AstrBotConfig, logger
 from astrbot.api.star import Context, Star, StarTools
 from astrbot.api.web import error_response, json_response, request, stream_response
 
-from .chart import ChartConfigError, ChartRequest
+from .chart import ChartConfigError, ChartRequest, migrate_generation_settings
 from .first8 import FirstEightModel, GenerationOptions, InferenceBusyError
 from .video import VideoRenderError, render_mp4
 
@@ -16,6 +16,8 @@ class TjaGenerator(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
         self.config = config
+        if migrate_generation_settings(config):
+            config.save_config()
         self.data_dir = StarTools.get_data_dir(PLUGIN_NAME)
         self.model = FirstEightModel()
         context.register_web_api(
@@ -25,7 +27,7 @@ class TjaGenerator(Star):
             f"/{PLUGIN_NAME}/template", self.template, ["GET"], "下载空白 TJA 模板"
         )
         context.register_web_api(
-            f"/{PLUGIN_NAME}/generate", self.generate, ["POST"], "生成 8 小节 TJA"
+            f"/{PLUGIN_NAME}/generate", self.generate, ["POST"], "生成 TJA 谱面"
         )
 
     async def _read_request(self) -> ChartRequest:

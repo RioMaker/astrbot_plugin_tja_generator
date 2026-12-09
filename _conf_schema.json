@@ -30,12 +30,26 @@
   },
   "chart": {
     "type": "object",
-    "description": "谱面参数",
+    "description": "生成参数",
     "items": {
-      "title": {
-        "type": "string",
-        "description": "曲名",
-        "default": "练习曲"
+      "bpm": {
+        "type": "float",
+        "description": "BPM（速度）",
+        "default": 120.0,
+        "hint": "生成谱面支持固定 BPM 120～240。音频模式也使用这里填写的速度。"
+      },
+      "beats": {
+        "type": "int",
+        "description": "总拍数",
+        "default": -1,
+        "hint": "每 4 拍为一小节。生成谱面支持 1～32 拍，空白模板支持 1～1024 拍。",
+        "obvious_hint": true
+      },
+      "difficulty_constant": {
+        "type": "float",
+        "description": "难度系数（定数）",
+        "default": -1.0,
+        "hint": "填 0 表示不指定，或填写 2.0～11.1 引导模型采样。"
       },
       "course": {
         "type": "string",
@@ -50,11 +64,10 @@
         "default": 6,
         "slider": {"min": 1, "max": 10, "step": 1}
       },
-      "bpm": {
-        "type": "float",
-        "description": "起始 BPM",
-        "default": 120.0,
-        "hint": "两种模式都使用这里填写的速度。首轮模型支持固定 BPM 120～240。"
+      "title": {
+        "type": "string",
+        "description": "曲名",
+        "default": "练习曲"
       },
       "offset": {
         "type": "float",
@@ -64,10 +77,9 @@
       },
       "measures": {
         "type": "int",
-        "description": "小节数",
+        "description": "旧版小节数",
         "default": 8,
-        "slider": {"min": 1, "max": 256, "step": 1},
-        "hint": "首轮模型使用 8 小节。空白模板可使用 1～256 小节。"
+        "invisible": true
       }
     }
   },
@@ -99,9 +111,9 @@
       },
       "source_constant": {
         "type": "float",
-        "description": "来源谱定数",
+        "description": "旧版来源谱定数",
         "default": 0.0,
-        "hint": "填 0 表示不指定，已知训练来源定数范围为 2.0～11.1。此值用于引导采样。"
+        "invisible": true
       },
       "seed": {
         "type": "int",
@@ -113,7 +125,7 @@
   },
   "sampling": {
     "type": "object",
-    "description": "自定义生成参数",
+    "description": "高级采样参数",
     "items": {
       "temperature": {
         "type": "float",

@@ -7,11 +7,17 @@ from functools import cached_property
 from pathlib import Path
 from threading import Lock
 
-from .chart import ChartConfigError, ChartRequest, _integer, _number
+from .chart import (
+    BEATS_PER_MEASURE,
+    ChartConfigError,
+    ChartRequest,
+    _integer,
+    _number,
+    configured_difficulty_constant,
+)
 
-BARS = 8
+MAX_BEATS = 8 * BEATS_PER_MEASURE
 CELLS = 48
-STEPS = BARS * CELLS // 3
 TOKEN_COUNT = 125
 BOS = TOKEN_COUNT
 PRESSURES = ("low", "mid", "high")
@@ -33,10 +39,10 @@ class GenerationOptions:
 
     @classmethod
     def from_config(cls, config: Mapping, chart: ChartRequest) -> "GenerationOptions":
-        if chart.measures != BARS:
-            raise ChartConfigError("当前模型生成 8 小节，请将小节数设为 8。")
+        if chart.beats > MAX_BEATS:
+            raise ChartConfigError(f"当前模型支持生成 1～{MAX_BEATS} 拍的谱面。")
         if not 120 <= chart.bpm <= 240:
-            raise ChartConfigError("当前模型的起始 BPM 范围为 120～240。")
+            raise ChartConfigError("当前模型的 BPM 范围为 120～240。")
         if chart.course not in ("Oni", "Edit"):
             raise ChartConfigError("当前模型支持鬼（Oni）和里（Edit）难度。")
 
@@ -48,13 +54,11 @@ class GenerationOptions:
         grid = model.get("subdivision", "16")
         if pressure not in PRESSURES or style not in STYLES or grid not in SUBDIVISIONS:
             raise ChartConfigError("请从列表中选择局部压力、配色倾向和每小节细分。")
-        constant = _number(model.get("source_constant", 0.0), "来源谱定数")
-        if constant != 0 and not 2.0 <= constant <= 11.1:
-            raise ChartConfigError("来源谱定数应为 0（不指定）或 2.0～11.1。")
+        constant = configured_difficulty_constant(config.get("chart", {}), model)
 
         sampling = config.get("sampling", {})
         if not isinstance(sampling, Mapping):
-            raise ChartConfigError("请重新保存「自定义生成参数」。")
+            raise ChartConfigError("请重新保存「高级采样参数」。")
         temperature = _number(sampling.get("temperature", cls.temperature), "采样温度")
         if not 0.1 <= temperature <= 2.0:
             raise ChartConfigError("采样温度应为 0.1～2.0。")
@@ -127,13 +131,14 @@ class FirstEightModel:
             dtype=np.float32,
         )
         stride = CELLS // options.subdivision
+        steps = chart.beats * CELLS // BEATS_PER_MEASURE // 3
         seen = np.array(metadata["seen_tokens"], dtype=np.int64)
         digits = np.stack((seen // 25, seen // 5 % 5, seen % 5), axis=1)
-        positions = np.arange(STEPS * 3).reshape(STEPS, 1, 3)
+        positions = np.arange(steps * 3).reshape(steps, 1, 3)
         allowed = ((positions % stride == 0) | (digits == 0)).all(axis=2)
         last_playable = np.flatnonzero(allowed[:, seen != 0].any(axis=1))[-1]
 
-        prefix = np.empty((1, STEPS + 1), dtype=np.int64)
+        prefix = np.empty((1, steps + 1), dtype=np.int64)
         prefix[0, 0] = BOS
         has_notes = False
         for step, mask in enumerate(allowed):
@@ -175,6 +180,7 @@ class FirstEightModel:
             "bars": bars,
             "model": metadata["run"],
             "seed": seed,
+            "beats": chart.beats,
             "hits": len(dense) - dense.count("0"),
             "audio_name": chart.audio_name,
         }

@@ -32,7 +32,7 @@ class FirstEightTests(unittest.TestCase):
         self.config.pop("sampling")
         self.assertEqual(self.options(), current)
         for settings, message in (
-            ({"measures": 16}, "8 小节"),
+            ({"beats": 33}, "1～32 拍"),
             ({"bpm": 119.5}, "120～240"),
             ({"course": "Hard"}, "Oni"),
         ):
@@ -57,7 +57,7 @@ class FirstEightTests(unittest.TestCase):
             (options.temperature, options.top_k, options.top_p), (1.2, 5, 0.85)
         )
         for settings, message in (
-            (None, "自定义生成参数"),
+            (None, "高级采样参数"),
             ({"temperature": 0}, "采样温度"),
             ({"temperature": 2.1}, "采样温度"),
             ({"top_k": True}, "Top-k"),
@@ -113,16 +113,46 @@ class FirstEightTests(unittest.TestCase):
         )
         self.assertGreater(first["hits"], 0)
 
+    def test_configured_beats_bpm_and_difficulty_drive_generation(self):
+        chart_settings = self.config["chart"]
+        chart_settings.update(beats=7, bpm=180.25, difficulty_constant=9.1)
+        self.config["model"].update(seed=17, source_constant=3.0)
+
+        def generate():
+            chart = chart_module.ChartRequest.from_config(
+                self.config, ROOT, SCHEMA["audio_files"]["file_types"]
+            )
+            return self.model.generate(
+                chart, first8.GenerationOptions.from_config(self.config, chart)
+            )
+
+        result = generate()
+        self.assertEqual(result["beats"], 7)
+        self.assertIn("BPM:180.25\n", result["tja"])
+        self.assertIn("\n#MEASURE 3/4\n", result["tja"])
+        self.assertEqual([len(bar) for bar in result["bars"]], [16, 12])
+        self.assertGreater(result["hits"], 0)
+
+        chart_settings["difficulty_constant"] = 0.0
+        self.assertIsNone(self.options().source_constant)
+        self.assertNotEqual(generate()["bars"], result["bars"])
+        chart_settings.update(bpm=240, difficulty_constant=9.1)
+        self.assertNotEqual(generate()["bars"], result["bars"])
+        chart_settings["difficulty_constant"] = 11.2
+        with self.assertRaisesRegex(chart_module.ChartConfigError, "难度系数"):
+            generate()
+
     def test_sparse_grid_still_contains_notes_at_supported_bpm_boundaries(self):
-        for bpm, subdivision in ((120, 4), (240, 48)):
-            with self.subTest(bpm=bpm, subdivision=subdivision):
-                chart = replace(self.chart, bpm=bpm)
+        for bpm, subdivision, beats in ((120, 4, 1), (120, 4, 32), (240, 48, 32)):
+            with self.subTest(bpm=bpm, subdivision=subdivision, beats=beats):
+                chart = replace(self.chart, bpm=bpm, beats=beats)
                 options = replace(
                     self.options(), seed=81, pressure="low", subdivision=subdivision
                 )
                 result = self.model.generate(chart, options)
-                bars = result["tja"].split("#START\n")[1].splitlines()[:-1]
-                self.assertEqual(len(bars), 8)
+                bars = result["bars"]
+                self.assertEqual(len(bars), chart.measures)
+                self.assertEqual(sum(map(len, bars)), beats * subdivision // 4)
                 for bar in bars:
-                    self.assertRegex(bar, rf"^[0-4]{{{subdivision}}},$")
+                    self.assertRegex(bar, r"^[0-4]+$")
                 self.assertGreater(result["hits"], 0)

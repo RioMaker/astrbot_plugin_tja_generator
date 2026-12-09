@@ -98,7 +98,7 @@ generateButton.addEventListener("click", async () => {
     generated = chart;
     preview.textContent = generated.tja;
     previewTitle.textContent = "生成的 TJA";
-    generationDetails.textContent = `${generated.hits} 打 · 种子 ${generated.seed} · 模型 ${generated.model}`;
+    generationDetails.textContent = `${generated.beats} 拍 · ${generated.hits} 打 · 种子 ${generated.seed} · 模型 ${generated.model}`;
     generationDetails.hidden = false;
     showVideo(videoMp4);
     const audioHint = generated.audio_name ? "试打时请把参考音频放在 TJA 同目录。" : "";

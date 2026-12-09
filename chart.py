@@ -5,6 +5,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+BEATS_PER_MEASURE = 4
+MAX_TEMPLATE_MEASURES = 256
+_LEGACY_SETTING = -1
+
 
 class ChartConfigError(ValueError):
     """A saved setting prevents the chart request from being used."""
@@ -36,6 +40,52 @@ def _integer(value: object, label: str, minimum: int, maximum: int) -> int:
     if type(value) is not int or not minimum <= value <= maximum:
         raise ChartConfigError(f"{label}应为 {minimum} 到 {maximum} 的整数。")
     return value
+
+
+def _configured_beats(chart: Mapping) -> int:
+    beats = chart.get("beats", _LEGACY_SETTING)
+    if beats == _LEGACY_SETTING:
+        measures = _integer(
+            chart.get("measures", 8), "小节数", 1, MAX_TEMPLATE_MEASURES
+        )
+        return measures * BEATS_PER_MEASURE
+    return _integer(beats, "总拍数", 1, MAX_TEMPLATE_MEASURES * BEATS_PER_MEASURE)
+
+
+def configured_difficulty_constant(chart: Mapping, model: Mapping) -> float:
+    value = chart.get("difficulty_constant", _LEGACY_SETTING)
+    if value == _LEGACY_SETTING:
+        value = model.get("source_constant", 0.0)
+    constant = _number(value, "难度系数")
+    if constant != 0 and not 2.0 <= constant <= 11.1:
+        raise ChartConfigError("难度系数应为 0（不指定）或 2.0～11.1。")
+    return constant
+
+
+def migrate_generation_settings(config: Mapping) -> bool:
+    chart = config.get("chart")
+    if not isinstance(chart, dict):
+        return False
+
+    updated = False
+    if chart.get("beats", _LEGACY_SETTING) == _LEGACY_SETTING:
+        try:
+            chart["beats"] = _configured_beats(chart)
+        except ChartConfigError:
+            pass
+        else:
+            updated = True
+
+    model = config.get("model", {})
+    difficulty = chart.get("difficulty_constant", _LEGACY_SETTING)
+    if difficulty == _LEGACY_SETTING and isinstance(model, Mapping):
+        try:
+            chart["difficulty_constant"] = configured_difficulty_constant(chart, model)
+        except ChartConfigError:
+            pass
+        else:
+            updated = True
+    return updated
 
 
 def _uploaded_audio(
@@ -82,10 +132,18 @@ class ChartRequest:
     level: int
     bpm: float
     offset: float
-    measures: int
+    beats: int
     audio_name: str
     render_video: bool
     audio_path: Path | None = None
+
+    @property
+    def measures(self) -> int:
+        return (self.beats + BEATS_PER_MEASURE - 1) // BEATS_PER_MEASURE
+
+    @property
+    def last_measure_beats(self) -> int:
+        return self.beats % BEATS_PER_MEASURE or BEATS_PER_MEASURE
 
     @classmethod
     def from_config(
@@ -96,7 +154,7 @@ class ChartRequest:
             raise ChartConfigError("请选择一种制谱方式。")
         chart = config.get("chart")
         if not isinstance(chart, Mapping):
-            raise ChartConfigError("缺少「谱面参数」，请重新保存配置。")
+            raise ChartConfigError("缺少「生成参数」，请重新保存配置。")
         title = _header_text(chart.get("title"), "曲名")
         course = chart.get("course")
         if course not in ("Easy", "Normal", "Hard", "Oni", "Edit"):
@@ -123,7 +181,7 @@ class ChartRequest:
             level=_integer(chart.get("level"), "星级", 1, 10),
             bpm=bpm,
             offset=_number(chart.get("offset"), "音频偏移"),
-            measures=_integer(chart.get("measures"), "小节数", 1, 256),
+            beats=_configured_beats(chart),
             audio_name=audio_name,
             render_video=render_video,
             audio_path=audio_path,
@@ -143,4 +201,8 @@ class ChartRequest:
             f"LEVEL:{self.level}",
             "",
         ]
-        return "\n".join([*headers, "#START", *(f"{bar}," for bar in bars), "#END", ""])
+        measures = [f"{bar}," for bar in bars]
+        last_beats = self.last_measure_beats
+        if last_beats != BEATS_PER_MEASURE:
+            measures.insert(-1, f"#MEASURE {last_beats}/{BEATS_PER_MEASURE}")
+        return "\n".join([*headers, "#START", *measures, "#END", ""])
