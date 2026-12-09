@@ -17,6 +17,8 @@
 
 MP4 需要 AstrBot 的运行环境可以在 `PATH` 中找到 FFmpeg，并支持 `libx264` 和 AAC 编码。Docker 部署时，FFmpeg 需要在容器内可用。生成视频失败时仍可下载 TJA。
 
+16:9 预览使用 [OurTaikoPlay](https://github.com/OurTaiko/OurTaikoPlay) 自制的多人模式背景、面板和圆形图件，曲名使用项目随附的资源圆体。素材来源、许可证和绘制源码见[视频素材说明](assets/ourtaiko-play/README.md)。
+
 补充制谱要求用于核对备注。音频节拍分析和自然语言制谱待接入。
 
 ## 模型来源
