@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+import wave
 from bisect import bisect_right
 from math import ceil, cos, pi, sin
 from pathlib import Path
@@ -23,6 +24,8 @@ MAX_VIDEO_BYTES = 4 * 1024 * 1024
 AUDIO_FORMATS = {"ogg": "ogg", "wav": "wav", "mp3": "mp3", "flac": "flac", "m4a": "mov"}
 ASSETS = Path(__file__).with_name("assets")
 PLAY_ART = ASSETS / "ourtaiko-play"
+HIT_SOUNDS = ASSETS / "hit-sounds"
+SAMPLE_RATE = 44100
 TITLE_FONT = ASSETS / "resource-han-rounded" / "ResourceHanRoundedCN-Heavy.ttf"
 COURSE_ICONS = {
     "Oni": ASSETS / "difficulty" / "oni.png",
@@ -167,6 +170,15 @@ def _white_layout(
     return background
 
 
+def _notes_in_bars(bars: list[str]) -> list[tuple[float, str]]:
+    return [
+        (bar_index + slot / len(bar), note)
+        for bar_index, bar in enumerate(bars)
+        for slot, note in enumerate(bar)
+        if note != "0"
+    ]
+
+
 def _write_frames(
     stream: BinaryIO, chart: ChartRequest, bars: list[str], frame_count: int
 ) -> None:
@@ -184,12 +196,7 @@ def _write_frames(
 
     sprites = _note_sprites(disc)
     bar_length = 240 / chart.bpm
-    notes = [
-        (bar_index + slot / len(bar), note)
-        for bar_index, bar in enumerate(bars)
-        for slot, note in enumerate(bar)
-        if note != "0"
-    ]
+    notes = _notes_in_bars(bars)
     positions = [position for position, _ in notes]
     hit_x, hit_y = 61, LANE_HEIGHT // 2
     lane_width = WIDTH - LANE_X
@@ -230,8 +237,49 @@ def _write_frames(
         image.convert("RGB").save(stream, format="JPEG", quality=94, subsampling=0)
 
 
+def _write_hit_track(
+    output: Path, chart: ChartRequest, bars: list[str], duration: float
+) -> None:
+    import numpy as np
+
+    samples = {}
+    try:
+        for name in ("don", "ka"):
+            with wave.open(str(HIT_SOUNDS / f"{name}.wav"), "rb") as recording:
+                if recording.getparams()[:3] != (1, 2, SAMPLE_RATE):
+                    raise ValueError("Invalid hit sample format")
+                pcm = recording.readframes(recording.getnframes())
+            if not pcm:
+                raise ValueError("Empty hit sample")
+            samples[name] = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
+    except (OSError, wave.Error, EOFError, ValueError) as exc:
+        raise VideoRenderError("咚咔音效缺失或无法读取，请重新安装完整插件。") from exc
+
+    bar_length = 240 / chart.bpm
+    track = np.zeros(round(duration * SAMPLE_RATE), dtype=np.float32)
+    for position, note in _notes_in_bars(bars):
+        sound = samples["don" if note in "13" else "ka"]
+        start = round((LEAD_IN + position * bar_length) * SAMPLE_RATE)
+        stop = min(start + len(sound), len(track))
+        strength = 0.38 if note in "34" else 0.28
+        track[start:stop] += strength * sound[: stop - start]
+
+    # Leave room for the reference music, including when several tails overlap.
+    peak = np.abs(track).max(initial=0.0)
+    if peak > 0.4:
+        track *= 0.4 / peak
+    with wave.open(str(output), "wb") as recording:
+        recording.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
+        recording.writeframes(np.rint(track * 32767).astype("<i2").tobytes())
+
+
 def _encode(
-    encoder: str, frames: BinaryIO, output: Path, chart: ChartRequest, duration: float
+    encoder: str,
+    frames: BinaryIO,
+    hits: Path,
+    output: Path,
+    chart: ChartRequest,
+    duration: float,
 ) -> None:
     command = [
         encoder,
@@ -247,6 +295,10 @@ def _encode(
         "mjpeg",
         "-i",
         "pipe:0",
+        "-f",
+        "wav",
+        "-i",
+        str(hits),
     ]
     # OFFSET is when music starts relative to the first bar.
     audio_start = LEAD_IN + chart.offset
@@ -279,21 +331,30 @@ def _encode(
     if use_audio:
         delay = round(max(0, audio_start) * 1000)
         command += [
+            "-filter_complex",
+            (
+                "[1:a:0]pan=stereo|c0=c0|c1=c0[hits];"
+                f"[2:a:0]adelay={delay}:all=1[music];"
+                "[hits][music]amix=inputs=2:duration=first:weights='1 0.58':"
+                "normalize=0[mix]"
+            ),
             "-map",
-            "1:a:0",
-            "-af",
-            f"adelay={delay}:all=1,apad",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "128k",
+            "[mix]",
         ]
+    else:
+        command += ["-map", "1:a:0"]
     command += [
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
         "-metadata",
         (
             "comment=OurTaikoPlay artwork (GPL-3.0). Source: "
             "https://github.com/OurTaiko/OurTaikoPlay/blob/"
             "676f0f76451932cdd5503e340f6b1f7e9138ab13/Documentation/multi-art.swift"
+            "\nDrum hits: Versilian Community Sample Library (CC0 1.0)."
+            " https://github.com/sgossner/VCSL"
         ),
         "-t",
         f"{duration:.6f}",
@@ -313,13 +374,16 @@ def render_mp4(chart: ChartRequest, bars: list[str]) -> bytes:
         raise VideoRenderError("服务器正在生成另一份视频，请稍后重试。")
     try:
         frame_count = ceil((LEAD_IN + len(bars) * 240 / chart.bpm + TAIL) * FPS)
+        duration = frame_count / FPS
         with (
             TemporaryDirectory(prefix="tja-preview-") as directory,
             TemporaryFile() as frames,
         ):
             output = Path(directory) / "preview.mp4"
+            hits = Path(directory) / "hits.wav"
+            _write_hit_track(hits, chart, bars, duration)
             _write_frames(frames, chart, bars, frame_count)
-            _encode(encoder, frames, output, chart, frame_count / FPS)
+            _encode(encoder, frames, hits, output, chart, duration)
             if not 0 < output.stat().st_size <= MAX_VIDEO_BYTES:
                 raise VideoRenderError("MP4 大小超出预览限制。")
             return output.read_bytes()

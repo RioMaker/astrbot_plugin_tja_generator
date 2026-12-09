@@ -60,15 +60,46 @@ class PreviewTests(unittest.TestCase):
         ):
             video.render_mp4(self.chart, BARS)
 
+    def test_hit_track_places_don_and_ka_at_their_note_times(self):
+        import numpy as np
+
+        rate = video.SAMPLE_RATE
+        chart = replace(self.chart, offset=17.0)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "hits.wav"
+            video._write_hit_track(path, chart, ["1020", "3040"], 4.0)
+            with wave.open(str(path), "rb") as recording:
+                self.assertEqual(recording.getframerate(), rate)
+                pcm = np.frombuffer(
+                    recording.readframes(recording.getnframes()), dtype="<i2"
+                ).astype(np.float64)
+
+        self.assertFalse(pcm[: round(video.LEAD_IN * rate)].any())
+        peaks = []
+        for name, delay in (("don", 0), ("ka", 0.5), ("don", 1), ("ka", 1.5)):
+            with wave.open(str(video.HIT_SOUNDS / f"{name}.wav"), "rb") as effect:
+                reference = np.frombuffer(
+                    effect.readframes(effect.getnframes()), dtype="<i2"
+                ).astype(np.float64)
+            start = round((video.LEAD_IN + delay) * rate)
+            played = pcm[start : start + len(reference)]
+            similarity = np.dot(reference, played) / (
+                np.linalg.norm(reference) * np.linalg.norm(played)
+            )
+            self.assertGreater(similarity, 0.999)
+            peaks.append(np.abs(played).max())
+        self.assertGreater(peaks[2], peaks[0])
+        self.assertGreater(peaks[3], peaks[1])
+
     @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")
-    def test_parameter_mode_exports_h264_without_audio(self):
+    def test_parameter_mode_exports_h264_with_audio(self):
         clip = video.render_mp4(self.chart, BARS)
         self.assertEqual(clip[4:8], b"ftyp")
         self.assertIn(b"avc1", clip)
-        self.assertNotIn(b"mp4a", clip)
+        self.assertIn(b"mp4a", clip)
 
     @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")
-    def test_audio_uses_the_chart_offset(self):
+    def test_reference_audio_uses_offset_and_drums_continue_after_it_ends(self):
         rate = 8000
         with tempfile.TemporaryDirectory() as directory:
             audio = Path(directory) / "参考 音频.wav"
@@ -108,11 +139,13 @@ class PreviewTests(unittest.TestCase):
                 check=True,
                 timeout=10,
             ).stdout
-            onset = next(
-                i
-                for i, (sample,) in enumerate(iter_unpack("<h", decoded))
-                if abs(sample) > 1000
-            )
+            samples = [sample for (sample,) in iter_unpack("<h", decoded)]
+            onset = next(i for i, sample in enumerate(samples) if abs(sample) > 1000)
             self.assertAlmostEqual(
                 onset / rate, video.LEAD_IN + chart.offset, delta=0.06
+            )
+            next_bar = round((video.LEAD_IN + 1) * rate)
+            self.assertGreater(
+                max(abs(sample) for sample in samples[next_bar : next_bar + rate // 8]),
+                1000,
             )
