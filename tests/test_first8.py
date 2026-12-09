@@ -29,6 +29,7 @@ class FirstEightTests(unittest.TestCase):
     def test_legacy_settings_and_limits(self):
         current = self.options()
         self.config.pop("model")
+        self.config.pop("sampling")
         self.assertEqual(self.options(), current)
         for settings, message in (
             ({"measures": 16}, "8 小节"),
@@ -48,6 +49,39 @@ class FirstEightTests(unittest.TestCase):
             with self.subTest(settings=settings), self.assertRaises(ValueError):
                 self.config["model"] = settings
                 self.options()
+
+    def test_custom_sampling_settings_are_validated(self):
+        self.config["sampling"].update(temperature=1.2, top_k=5, top_p=0.85)
+        options = self.options()
+        self.assertEqual(
+            (options.temperature, options.top_k, options.top_p), (1.2, 5, 0.85)
+        )
+        for settings, message in (
+            (None, "自定义生成参数"),
+            ({"temperature": 0}, "采样温度"),
+            ({"temperature": 2.1}, "采样温度"),
+            ({"top_k": True}, "Top-k"),
+            ({"top_k": 126}, "Top-k"),
+            ({"top_p": 0}, "Top-p"),
+            ({"top_p": float("nan")}, "Top-p"),
+        ):
+            with self.subTest(settings=settings):
+                self.config["sampling"] = settings
+                with self.assertRaisesRegex(chart_module.ChartConfigError, message):
+                    self.options()
+
+    def test_saved_sampling_parameters_change_the_seeded_chart(self):
+        self.chart = replace(self.chart, bpm=180.25)
+        self.config["model"]["seed"] = 17
+        default_bars = self.model.generate(self.chart, self.options())["bars"]
+        for settings in ({"temperature": 0.4}, {"top_k": 1}, {"top_p": 0.45}):
+            with self.subTest(settings=settings):
+                self.config["sampling"] = settings
+                options = self.options()
+                result = self.model.generate(self.chart, options)
+                self.assertNotEqual(result["bars"], default_bars)
+                self.assertGreater(result["hits"], 0)
+                self.assertEqual(result, self.model.generate(self.chart, options))
 
     def test_cpu_inference_and_seeded_tja(self):
         self.chart = replace(

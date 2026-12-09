@@ -110,5 +110,31 @@
         "hint": "-1 为每次随机。填写 0～4294967295 可复现本版本的采样。"
       }
     }
+  },
+  "sampling": {
+    "type": "object",
+    "description": "自定义生成参数",
+    "items": {
+      "temperature": {
+        "type": "float",
+        "description": "采样温度",
+        "default": 0.9,
+        "slider": {"min": 0.1, "max": 2.0, "step": 0.05},
+        "hint": "数值越低越偏向模型评分高的鼓点组合。"
+      },
+      "top_k": {
+        "type": "int",
+        "description": "候选数上限（Top-k）",
+        "default": 0,
+        "hint": "范围为 0～125。填 0 时不限制，填 1 时每步选择评分最高的可用组合。"
+      },
+      "top_p": {
+        "type": "float",
+        "description": "累计概率阈值（Top-p）",
+        "default": 1.0,
+        "slider": {"min": 0.01, "max": 1.0, "step": 0.01},
+        "hint": "从高概率组合开始保留，直到累计概率达到设定值。填 1 时保留全部候选。"
+      }
+    }
   }
 }

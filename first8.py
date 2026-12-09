@@ -12,7 +12,8 @@ from .chart import ChartConfigError, ChartRequest, _integer, _number
 BARS = 8
 CELLS = 48
 STEPS = BARS * CELLS // 3
-BOS = 125
+TOKEN_COUNT = 125
+BOS = TOKEN_COUNT
 PRESSURES = ("low", "mid", "high")
 STYLES = ("stamina", "complex")
 SUBDIVISIONS = ("4", "8", "12", "16", "24", "48")
@@ -26,6 +27,9 @@ class GenerationOptions:
     subdivision: int
     source_constant: float | None
     seed: int
+    temperature: float = 0.9
+    top_k: int = 0
+    top_p: float = 1.0
 
     @classmethod
     def from_config(cls, config: Mapping, chart: ChartRequest) -> "GenerationOptions":
@@ -47,12 +51,27 @@ class GenerationOptions:
         constant = _number(model.get("source_constant", 0.0), "来源谱定数")
         if constant != 0 and not 2.0 <= constant <= 11.1:
             raise ChartConfigError("来源谱定数应为 0（不指定）或 2.0～11.1。")
+
+        sampling = config.get("sampling", {})
+        if not isinstance(sampling, Mapping):
+            raise ChartConfigError("请重新保存「自定义生成参数」。")
+        temperature = _number(sampling.get("temperature", cls.temperature), "采样温度")
+        if not 0.1 <= temperature <= 2.0:
+            raise ChartConfigError("采样温度应为 0.1～2.0。")
+        top_p = _number(sampling.get("top_p", cls.top_p), "累计概率阈值（Top-p）")
+        if not 0.01 <= top_p <= 1.0:
+            raise ChartConfigError("累计概率阈值（Top-p）应为 0.01～1.0。")
         return cls(
-            pressure,
-            style,
-            int(grid),
-            constant or None,
-            _integer(model.get("seed", -1), "随机种子", -1, 2**32 - 1),
+            pressure=pressure,
+            style=style,
+            subdivision=int(grid),
+            source_constant=constant or None,
+            seed=_integer(model.get("seed", -1), "随机种子", -1, 2**32 - 1),
+            temperature=temperature,
+            top_k=_integer(
+                sampling.get("top_k", cls.top_k), "候选数上限（Top-k）", 0, TOKEN_COUNT
+            ),
+            top_p=top_p,
         )
 
 
@@ -127,9 +146,20 @@ class FirstEightModel:
                 (logits,) = session.run(
                     ["logits"], {"tokens": prefix[:, : step + 1], "features": features}
                 )
-                scores = logits[0, candidates].astype(np.float64) / 0.9
+                scores = logits[0, candidates].astype(np.float64) / options.temperature
+                if 0 < options.top_k < len(candidates) or options.top_p < 1.0:
+                    order = np.argsort(-scores, kind="stable")
+                    if options.top_k:
+                        order = order[: options.top_k]
+                    candidates, scores = candidates[order], scores[order]
                 weights = np.exp(scores - scores.max())
-                token = rng.choice(candidates, p=weights / weights.sum())
+                probabilities = weights / weights.sum()
+                if options.top_p < 1.0:
+                    count = np.searchsorted(probabilities.cumsum(), options.top_p) + 1
+                    candidates = candidates[:count]
+                    probabilities = probabilities[:count]
+                    probabilities /= probabilities.sum()
+                token = rng.choice(candidates, p=probabilities)
             prefix[0, step + 1] = token
             has_notes |= token != 0
 
