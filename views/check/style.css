@@ -1,0 +1,40 @@
+:root {
+  color-scheme: light dark;
+  font-family: "Source Sans 3", "Microsoft YaHei", system-ui, sans-serif;
+  --ink: light-dark(#242c31, #edf2f3);
+  --muted: light-dark(#515f69, #abbcc2);
+  --border: light-dark(#cdd7d9, #425157);
+  --panel: light-dark(#fff, #202a2f);
+  --page: light-dark(#f6f8f8, #182125);
+  --action: light-dark(#006c64, #9bdcd0);
+  --on-action: light-dark(#fff, #113833);
+  --error: light-dark(#9a352e, #ffaaa0);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); }
+main { max-width: 60rem; margin: 0 auto; padding: clamp(1rem, 4vw, 2.5rem); }
+h1, h2, p, pre, dl, dd { margin: 0; }
+h1 { font-size: clamp(1.5rem, 4vw, 2rem); }
+h2 { font-size: 1.1rem; margin-bottom: 1rem; }
+p { color: var(--muted); line-height: 1.6; }
+header p { margin-top: .4rem; }
+.actions { display: flex; gap: .65rem; flex-wrap: wrap; margin: 1.3rem 0 .7rem; }
+button {
+  font: inherit; font-weight: 600; padding: .55rem 1rem; border-radius: .5rem;
+  color: var(--ink); background: var(--panel); border: 1px solid var(--border);
+  cursor: pointer;
+}
+#download { background: var(--action); border-color: var(--action); color: var(--on-action); }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 2px solid var(--action); outline-offset: 3px; }
+#status[data-error] { color: var(--error); }
+#result:not([hidden]) { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-top: 1.3rem; }
+section { min-width: 0; padding: 1.25rem; border: 1px solid var(--border); border-radius: .75rem; background: var(--panel); }
+dl { display: grid; grid-template-columns: auto 1fr; gap: .9rem 1rem; }
+dt { color: var(--muted); }
+dd, pre { overflow-wrap: anywhere; white-space: pre-wrap; }
+pre { max-height: 20rem; overflow: auto; padding: 1rem; background: var(--page); border-radius: .45rem; font: .91rem/1.55 "IBM Plex Mono", Consolas, monospace; }
+section p { margin-top: .7rem; font-size: .9rem; }
+@media (max-width: 40rem) {
+  #result:not([hidden]) { grid-template-columns: 1fr; }
+}

@@ -1,0 +1,73 @@
+{
+  "input_mode": {
+    "type": "string",
+    "description": "制谱方式",
+    "options": ["parameters", "audio"],
+    "labels": ["仅输入参数和要求", "音频文件 + 参数和要求"],
+    "default": "parameters",
+    "hint": "保存后，到插件详情的「谱面配置自检」检查本次设置并下载空白 TJA。",
+    "obvious_hint": true
+  },
+  "requirements": {
+    "type": "text",
+    "description": "制谱要求",
+    "default": "",
+    "hint": "两种模式都可以填写。例如「前 8 小节以单音为主，副歌增加咚咔交替」。模型接入后用于指导制谱。"
+  },
+  "audio_files": {
+    "type": "file",
+    "description": "参考音频",
+    "default": [],
+    "file_types": ["ogg", "wav", "mp3", "flac", "m4a"],
+    "hint": "音频模式请选择一个文件。切回参数模式可保留已上传的音频，该模式的模板会留空 WAVE。"
+  },
+  "chart": {
+    "type": "object",
+    "description": "谱面参数",
+    "items": {
+      "title": {
+        "type": "string",
+        "description": "曲名",
+        "default": "练习曲"
+      },
+      "course": {
+        "type": "string",
+        "description": "难度",
+        "options": ["Easy", "Normal", "Hard", "Oni", "Edit"],
+        "labels": ["简单（Easy）", "普通（Normal）", "困难（Hard）", "鬼（Oni）", "里（Edit）"],
+        "default": "Oni"
+      },
+      "level": {
+        "type": "int",
+        "description": "星级",
+        "default": 6,
+        "slider": {"min": 1, "max": 10, "step": 1}
+      },
+      "bpm": {
+        "type": "float",
+        "description": "起始 BPM",
+        "default": 120.0,
+        "hint": "每分钟拍数。两种模式都使用这里填写的速度。"
+      },
+      "offset": {
+        "type": "float",
+        "description": "音频偏移（秒）",
+        "default": 0.0,
+        "hint": "直接写入 TJA 的 OFFSET 字段，可填写负数。"
+      },
+      "measures": {
+        "type": "int",
+        "description": "小节数",
+        "default": 16,
+        "slider": {"min": 1, "max": 256, "step": 1}
+      }
+    }
+  },
+  "render_video": {
+    "type": "bool",
+    "description": "同时生成谱面视频",
+    "default": false,
+    "hint": "目前仅保存视频需求。自检页可核对选项，视频渲染将在后续版本接入。",
+    "obvious_hint": true
+  }
+}

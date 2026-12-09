@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>谱面配置自检</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>谱面配置自检</h1>
+      <p>先在插件的「配置」中保存参数或音频，再在这里核对空白谱面。</p>
+    </header>
+    <div class="actions">
+      <button type="button" id="check" disabled>重新检查</button>
+      <button type="button" id="download" disabled>下载空白 TJA</button>
+    </div>
+    <p id="status" role="status" aria-live="polite">正在读取已保存的配置…</p>
+    <div id="result" hidden>
+      <section>
+        <h2>制谱要求</h2>
+        <dl>
+          <dt>输入方式</dt><dd id="mode"></dd>
+          <dt>参考音频</dt><dd id="audio"></dd>
+          <dt>视频输出</dt><dd id="video"></dd>
+          <dt>补充要求</dt><dd id="requirements"></dd>
+        </dl>
+      </section>
+      <section>
+        <h2>TJA 模板预览</h2>
+        <pre id="preview" tabindex="0" aria-label="空白 TJA 文件内容"></pre>
+        <p>每行「0,」代表一个空小节。模型接入后才会生成音符。</p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

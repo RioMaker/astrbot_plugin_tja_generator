@@ -1,0 +1,138 @@
+import math
+import stat
+import unicodedata
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+
+class ChartConfigError(ValueError):
+    """A saved setting prevents the chart request from being used."""
+
+
+def _header_text(value: object, label: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ChartConfigError(f"请填写{label}。")
+    if "//" in value or any(
+        unicodedata.category(char) in {"Cc", "Cs", "Zl", "Zp"} for char in value
+    ):
+        raise ChartConfigError(f"{label}应为单行文本，且不能包含 TJA 注释符 //。")
+    return value.strip()
+
+
+def _number(value: object, label: str) -> float:
+    if type(value) not in (int, float):
+        raise ChartConfigError(f"{label}需要填写数字。")
+    try:
+        number = float(value)
+    except OverflowError as exc:
+        raise ChartConfigError(f"{label}超出数值范围。") from exc
+    if not math.isfinite(number):
+        raise ChartConfigError(f"{label}需要填写有限数值。")
+    return number
+
+
+def _integer(value: object, label: str, minimum: int, maximum: int) -> int:
+    if type(value) is not int or not minimum <= value <= maximum:
+        raise ChartConfigError(f"{label}应为 {minimum} 到 {maximum} 的整数。")
+    return value
+
+
+def _uploaded_audio(references: object, data_dir: Path, extensions: list[str]) -> str:
+    if not isinstance(references, list) or len(references) != 1:
+        raise ChartConfigError(
+            "音频模式需要一个参考音频，请在插件配置中选好一个文件再保存。"
+        )
+
+    reference = references[0]
+    prefix = "files/audio_files/"
+    if not isinstance(reference, str) or not reference.startswith(prefix):
+        raise ChartConfigError("请从「参考音频」中选择已上传的文件。")
+    name = reference.removeprefix(prefix)
+    if (
+        not name
+        or any(char in name for char in "/\\:")
+        or name != _header_text(name, "音频文件名")
+    ):
+        raise ChartConfigError("音频文件名无效，请重命名后重新上传。")
+    if Path(name).suffix[1:].lower() not in extensions:
+        raise ChartConfigError("音频格式应为 " + "、".join(extensions) + "。")
+
+    folder = data_dir.resolve() / "files" / "audio_files"
+    try:
+        path = (folder / name).resolve(strict=True)
+        if path.parent != folder:
+            raise ChartConfigError("参考音频必须位于本插件的音频上传目录。")
+        info = path.stat()
+    except (OSError, RuntimeError) as exc:
+        raise ChartConfigError("无法读取参考音频，请在配置中重新上传并保存。") from exc
+    if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
+        raise ChartConfigError("参考音频必须是非空文件，请重新上传。")
+    return name
+
+
+@dataclass(frozen=True)
+class ChartRequest:
+    mode: str
+    requirements: str
+    title: str
+    course: str
+    level: int
+    bpm: float
+    offset: float
+    measures: int
+    audio_name: str
+    render_video: bool
+
+    @classmethod
+    def from_config(
+        cls, config: Mapping, data_dir: Path, audio_extensions: list[str]
+    ) -> "ChartRequest":
+        mode = config.get("input_mode")
+        if mode not in ("parameters", "audio"):
+            raise ChartConfigError("请选择一种制谱方式。")
+        chart = config.get("chart")
+        if not isinstance(chart, Mapping):
+            raise ChartConfigError("缺少「谱面参数」，请重新保存配置。")
+        title = _header_text(chart.get("title"), "曲名")
+        course = chart.get("course")
+        if course not in ("Easy", "Normal", "Hard", "Oni", "Edit"):
+            raise ChartConfigError("请从难度列表中选择一个谱面难度。")
+        bpm = _number(chart.get("bpm"), "起始 BPM")
+        if bpm <= 0:
+            raise ChartConfigError("起始 BPM 必须大于 0。")
+        requirements = config.get("requirements")
+        if not isinstance(requirements, str):
+            raise ChartConfigError("制谱要求应为文本。")
+        render_video = config.get("render_video")
+        if not isinstance(render_video, bool):
+            raise ChartConfigError("请重新设置视频开关。")
+        return cls(
+            mode=mode,
+            requirements=requirements.strip(),
+            title=title,
+            course=course,
+            level=_integer(chart.get("level"), "星级", 1, 10),
+            bpm=bpm,
+            offset=_number(chart.get("offset"), "音频偏移"),
+            measures=_integer(chart.get("measures"), "小节数", 1, 256),
+            audio_name=(
+                _uploaded_audio(config.get("audio_files"), data_dir, audio_extensions)
+                if mode == "audio"
+                else ""
+            ),
+            render_video=render_video,
+        )
+
+    def blank_tja(self) -> str:
+        headers = [
+            f"TITLE:{self.title}",
+            f"BPM:{self.bpm}",
+            f"WAVE:{self.audio_name}",
+            f"OFFSET:{self.offset}",
+            "",
+            f"COURSE:{self.course}",
+            f"LEVEL:{self.level}",
+            "",
+        ]
+        return "\n".join(headers) + "\n#START\n" + "0,\n" * self.measures + "#END\n"
