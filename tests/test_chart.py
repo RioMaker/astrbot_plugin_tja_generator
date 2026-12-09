@@ -70,10 +70,16 @@ class ChartConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "非空"):
             self.request()
         path.write_bytes(b"fixture")
-        self.assertIn(f"\nWAVE:{name}\n", self.request().blank_tja())
+        chart = self.request()
+        self.assertEqual(chart.audio_path, path.resolve())
+        self.assertIn(f"\nWAVE:{name}\n", chart.blank_tja())
         self.config["audio_files"] = ["files/audio_files/file.txt"]
         with self.assertRaisesRegex(ValueError, "音频格式"):
             self.request()
+
+    def test_legacy_config_does_not_enable_video(self):
+        self.config.pop("render_video")
+        self.assertFalse(self.request().render_video)
 
     def test_rejects_unrepresentable_headers_and_invalid_numeric_settings(self):
         for key, value in (

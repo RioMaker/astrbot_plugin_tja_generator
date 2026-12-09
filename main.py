@@ -1,4 +1,5 @@
 import asyncio
+from base64 import b64encode
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.star import Context, Star, StarTools
@@ -6,6 +7,7 @@ from astrbot.api.web import error_response, json_response, stream_response
 
 from .chart import ChartConfigError, ChartRequest
 from .first8 import FirstEightModel, GenerationOptions, InferenceBusyError
+from .video import VideoRenderError, render_mp4
 
 PLUGIN_NAME = "astrbot_plugin_tja_generator"
 
@@ -94,6 +96,20 @@ class TjaGenerator(Star):
             return error_response(
                 "模型加载或推理失败，请查看 AstrBot 日志。", status_code=503
             )
+
+        bars = result.pop("bars")
+        if chart.render_video:
+            try:
+                video = await asyncio.to_thread(render_mp4, chart, bars)
+                result["video_mp4"] = b64encode(video).decode("ascii")
+            except VideoRenderError as exc:
+                result["video_error"] = str(exc)
+            except Exception:  # noqa: BLE001 - TJA downloads remain available after a video error.
+                logger.exception("太鼓谱面视频生成失败")
+                result["video_error"] = (
+                    "MP4 生成失败。请检查参考音频和服务端 FFmpeg（需支持 H.264/AAC），"
+                    "详情见 AstrBot 日志。"
+                )
         return json_response(result, headers={"Cache-Control": "no-store"})
 
     async def terminate(self):

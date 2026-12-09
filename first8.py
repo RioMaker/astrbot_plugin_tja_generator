@@ -142,6 +142,7 @@ class FirstEightModel:
         ]
         return {
             "tja": chart.render_tja(bars),
+            "bars": bars,
             "model": metadata["run"],
             "seed": seed,
             "hits": len(dense) - dense.count("0"),

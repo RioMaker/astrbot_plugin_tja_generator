@@ -38,7 +38,9 @@ def _integer(value: object, label: str, minimum: int, maximum: int) -> int:
     return value
 
 
-def _uploaded_audio(references: object, data_dir: Path, extensions: list[str]) -> str:
+def _uploaded_audio(
+    references: object, data_dir: Path, extensions: list[str]
+) -> tuple[str, Path]:
     if not isinstance(references, list) or len(references) != 1:
         raise ChartConfigError(
             "音频模式需要一个参考音频，请在插件配置中选好一个文件再保存。"
@@ -68,7 +70,7 @@ def _uploaded_audio(references: object, data_dir: Path, extensions: list[str]) -
         raise ChartConfigError("无法读取参考音频，请在配置中重新上传并保存。") from exc
     if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
         raise ChartConfigError("参考音频必须是非空文件，请重新上传。")
-    return name
+    return name, path
 
 
 @dataclass(frozen=True)
@@ -83,6 +85,7 @@ class ChartRequest:
     measures: int
     audio_name: str
     render_video: bool
+    audio_path: Path | None = None
 
     @classmethod
     def from_config(
@@ -104,9 +107,14 @@ class ChartRequest:
         requirements = config.get("requirements")
         if not isinstance(requirements, str):
             raise ChartConfigError("制谱要求应为文本。")
-        render_video = config.get("render_video")
+        render_video = config.get("render_video", False)
         if not isinstance(render_video, bool):
             raise ChartConfigError("请重新设置视频开关。")
+        audio_name, audio_path = "", None
+        if mode == "audio":
+            audio_name, audio_path = _uploaded_audio(
+                config.get("audio_files"), data_dir, audio_extensions
+            )
         return cls(
             mode=mode,
             requirements=requirements.strip(),
@@ -116,12 +124,9 @@ class ChartRequest:
             bpm=bpm,
             offset=_number(chart.get("offset"), "音频偏移"),
             measures=_integer(chart.get("measures"), "小节数", 1, 256),
-            audio_name=(
-                _uploaded_audio(config.get("audio_files"), data_dir, audio_extensions)
-                if mode == "audio"
-                else ""
-            ),
+            audio_name=audio_name,
             render_video=render_video,
+            audio_path=audio_path,
         )
 
     def blank_tja(self) -> str:

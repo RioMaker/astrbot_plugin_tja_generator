@@ -8,8 +8,12 @@ const status = document.getElementById("status");
 const preview = document.getElementById("preview");
 const previewTitle = document.getElementById("preview-title");
 const generationDetails = document.getElementById("generation-details");
+const videoResult = document.getElementById("video-result");
+const videoPreview = document.getElementById("video-preview");
+const downloadVideo = document.getElementById("download-video");
 let report = null;
 let generated = null;
+let videoUrl = null;
 
 function setStatus(message, error = false) {
   status.textContent = message;
@@ -23,10 +27,31 @@ function setBusy(busy) {
   downloadGeneratedButton.disabled = busy || !generated;
 }
 
+function showVideo(base64) {
+  if (videoUrl) {
+    videoPreview.removeAttribute("src");
+    videoPreview.load();
+    downloadVideo.removeAttribute("href");
+    URL.revokeObjectURL(videoUrl);
+    videoUrl = null;
+  }
+  videoResult.hidden = true;
+  if (!base64) return;
+
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  videoUrl = URL.createObjectURL(new Blob([bytes], { type: "video/mp4" }));
+  videoPreview.src = videoUrl;
+  downloadVideo.href = videoUrl;
+  videoResult.hidden = false;
+}
+
 async function checkSettings() {
   setBusy(true);
   report = null;
   generated = null;
+  showVideo();
   result.hidden = true;
   setStatus("正在检查已保存的配置…");
   try {
@@ -37,7 +62,7 @@ async function checkSettings() {
     }
     document.getElementById("mode").textContent = report.mode === "audio" ? "音频 + 参数" : "仅参数";
     document.getElementById("audio").textContent = report.audio_name || "未使用";
-    document.getElementById("video").textContent = report.render_video ? "已勾选，渲染待接入" : "关闭";
+    document.getElementById("video").textContent = report.render_video ? "开启（MP4）" : "关闭";
     document.getElementById("requirements").textContent = report.requirements || "未填写";
     preview.textContent = report.tja;
     previewTitle.textContent = "空白 TJA 模板";
@@ -53,15 +78,18 @@ async function checkSettings() {
 
 generateButton.addEventListener("click", async () => {
   setBusy(true);
-  setStatus("正在用 Transformer 生成谱面…");
+  setStatus(report.render_video ? "正在生成谱面和 MP4…" : "正在用 Transformer 生成谱面…");
   try {
-    generated = await bridge.apiPost("generate", {});
+    const { video_mp4: videoMp4, video_error: videoError, ...chart } = await bridge.apiPost("generate", {});
+    generated = chart;
     preview.textContent = generated.tja;
     previewTitle.textContent = "生成的 TJA";
     generationDetails.textContent = `${generated.hits} 打 · 种子 ${generated.seed} · 模型 ${generated.model}`;
     generationDetails.hidden = false;
+    showVideo(videoMp4);
     const audioHint = generated.audio_name ? "试打时请把参考音频放在 TJA 同目录。" : "";
-    setStatus("生成完成，可以下载 TJA。" + audioHint);
+    const files = videoMp4 ? "TJA 和 MP4" : "TJA";
+    setStatus(videoError ? `TJA 已生成。${videoError}` : `生成完成，可以下载 ${files}。${audioHint}`, Boolean(videoError));
   } catch (error) {
     setStatus(error.message || "生成失败，请重新检查配置。", true);
   } finally {

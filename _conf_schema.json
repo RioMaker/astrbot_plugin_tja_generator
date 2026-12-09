@@ -5,7 +5,7 @@
     "options": ["parameters", "audio"],
     "labels": ["仅输入参数和要求", "音频文件 + 参数和要求"],
     "default": "parameters",
-    "hint": "保存后，到插件详情的「谱面配置自检」生成并下载 TJA。",
+    "hint": "保存后，从侧栏打开「TJA生成器」生成并下载谱面。",
     "obvious_hint": true
   },
   "requirements": {
@@ -108,7 +108,7 @@
     "type": "bool",
     "description": "同时生成谱面视频",
     "default": false,
-    "hint": "目前仅保存视频需求。自检页可核对选项，视频渲染将在后续版本接入。",
+    "hint": "保存后，在「TJA生成器」点击生成谱面，即可预览并下载 MP4。需要 AstrBot 服务端安装 FFmpeg。",
     "obvious_hint": true
   }
 }

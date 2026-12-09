@@ -19,7 +19,7 @@ h2 { font-size: 1.1rem; margin-bottom: 1rem; }
 p { color: var(--muted); line-height: 1.6; }
 header p { margin-top: .4rem; }
 .actions { display: flex; gap: .65rem; flex-wrap: wrap; margin: 1.3rem 0 .7rem; }
-button {
+button, .download-link {
   font: inherit; font-weight: 600; padding: .55rem 1rem; border-radius: .5rem;
   color: var(--ink); background: var(--panel); border: 1px solid var(--border);
   cursor: pointer;
@@ -35,6 +35,9 @@ dt { color: var(--muted); }
 dd, pre { overflow-wrap: anywhere; white-space: pre-wrap; }
 pre { max-height: 20rem; overflow: auto; padding: 1rem; background: var(--page); border-radius: .45rem; font: .91rem/1.55 "IBM Plex Mono", Consolas, monospace; }
 section p { margin-top: .7rem; font-size: .9rem; }
+#video-result { grid-column: 1 / -1; }
+#video-preview { display: block; width: 100%; background: #12202b; border-radius: .45rem; }
+.download-link { display: inline-block; margin-top: .8rem; text-decoration: none; }
 @media (max-width: 40rem) {
   #result:not([hidden]) { grid-template-columns: 1fr; }
 }
