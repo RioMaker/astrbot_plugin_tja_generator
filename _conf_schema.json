@@ -5,21 +5,21 @@
     "options": ["parameters", "audio"],
     "labels": ["仅输入参数和要求", "音频文件 + 参数和要求"],
     "default": "parameters",
-    "hint": "保存后，到插件详情的「谱面配置自检」检查本次设置并下载空白 TJA。",
+    "hint": "保存后，到插件详情的「谱面配置自检」生成并下载 TJA。",
     "obvious_hint": true
   },
   "requirements": {
     "type": "text",
-    "description": "制谱要求",
+    "description": "补充制谱要求",
     "default": "",
-    "hint": "两种模式都可以填写。例如「前 8 小节以单音为主，副歌增加咚咔交替」。模型接入后用于指导制谱。"
+    "hint": "供自检页核对的备注。当前模型使用下方的结构化参数。"
   },
   "audio_files": {
     "type": "file",
     "description": "参考音频",
     "default": [],
     "file_types": ["ogg", "wav", "mp3", "flac", "m4a"],
-    "hint": "音频模式请选择一个文件。切回参数模式可保留已上传的音频，该模式的模板会留空 WAVE。"
+    "hint": "音频模式将所选文件名写入 TJA 的 WAVE。拍速和偏移使用下方手动填写的值。"
   },
   "chart": {
     "type": "object",
@@ -47,7 +47,7 @@
         "type": "float",
         "description": "起始 BPM",
         "default": 120.0,
-        "hint": "每分钟拍数。两种模式都使用这里填写的速度。"
+        "hint": "两种模式都使用这里填写的速度。首轮模型支持固定 BPM 120～240。"
       },
       "offset": {
         "type": "float",
@@ -58,8 +58,49 @@
       "measures": {
         "type": "int",
         "description": "小节数",
-        "default": 16,
-        "slider": {"min": 1, "max": 256, "step": 1}
+        "default": 8,
+        "slider": {"min": 1, "max": 256, "step": 1},
+        "hint": "首轮模型使用 8 小节。空白模板可使用 1～256 小节。"
+      }
+    }
+  },
+  "model": {
+    "type": "object",
+    "description": "模型参数",
+    "items": {
+      "pressure": {
+        "type": "string",
+        "description": "局部压力",
+        "options": ["low", "mid", "high"],
+        "labels": ["低", "中", "高"],
+        "default": "mid",
+        "hint": "按每秒击打数控制片段的密度倾向。"
+      },
+      "style": {
+        "type": "string",
+        "description": "配色倾向",
+        "options": ["stamina", "complex"],
+        "labels": ["偏体力（较少换色）", "偏复合（较多换色）"],
+        "default": "complex"
+      },
+      "subdivision": {
+        "type": "string",
+        "description": "每小节细分",
+        "options": ["4", "8", "12", "16", "24", "48"],
+        "default": "16",
+        "hint": "限定音符允许落点。16 为直拍十六分网格。"
+      },
+      "source_constant": {
+        "type": "float",
+        "description": "来源谱定数",
+        "default": 0.0,
+        "hint": "填 0 表示不指定，已知训练来源定数范围为 2.0～11.1。此值用于引导采样。"
+      },
+      "seed": {
+        "type": "int",
+        "description": "随机种子",
+        "default": -1,
+        "hint": "-1 为每次随机。填写 0～4294967295 可复现本版本的采样。"
       }
     }
   },

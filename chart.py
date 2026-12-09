@@ -125,6 +125,9 @@ class ChartRequest:
         )
 
     def blank_tja(self) -> str:
+        return self.render_tja(["0"] * self.measures)
+
+    def render_tja(self, bars: list[str]) -> str:
         headers = [
             f"TITLE:{self.title}",
             f"BPM:{self.bpm}",
@@ -135,4 +138,4 @@ class ChartRequest:
             f"LEVEL:{self.level}",
             "",
         ]
-        return "\n".join(headers) + "\n#START\n" + "0,\n" * self.measures + "#END\n"
+        return "\n".join([*headers, "#START", *(f"{bar}," for bar in bars), "#END", ""])

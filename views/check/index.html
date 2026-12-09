@@ -11,10 +11,12 @@
   <main>
     <header>
       <h1>谱面配置自检</h1>
-      <p>先在插件的「配置」中保存参数或音频，再在这里核对空白谱面。</p>
+      <p>在插件的「配置」中保存参数后，可以生成固定 BPM、4/4 拍的 8 小节谱面。</p>
     </header>
     <div class="actions">
       <button type="button" id="check" disabled>重新检查</button>
+      <button type="button" id="generate" disabled>生成谱面</button>
+      <button type="button" id="download-generated" disabled>下载生成的 TJA</button>
       <button type="button" id="download" disabled>下载空白 TJA</button>
     </div>
     <p id="status" role="status" aria-live="polite">正在读取已保存的配置…</p>
@@ -25,13 +27,13 @@
           <dt>输入方式</dt><dd id="mode"></dd>
           <dt>参考音频</dt><dd id="audio"></dd>
           <dt>视频输出</dt><dd id="video"></dd>
-          <dt>补充要求</dt><dd id="requirements"></dd>
+          <dt>补充要求（备注）</dt><dd id="requirements"></dd>
         </dl>
       </section>
       <section>
-        <h2>TJA 模板预览</h2>
-        <pre id="preview" tabindex="0" aria-label="空白 TJA 文件内容"></pre>
-        <p>每行「0,」代表一个空小节。模型接入后才会生成音符。</p>
+        <h2 id="preview-title">空白 TJA 模板</h2>
+        <pre id="preview" tabindex="0" aria-labelledby="preview-title"></pre>
+        <p id="generation-details" hidden></p>
       </section>
     </div>
   </main>

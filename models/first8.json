@@ -1,0 +1,32 @@
+{
+  "run": "20261209-111400-first8",
+  "checkpoint_sha256": "55a5f8a258edca9d0aa42b57671a94680ece23f34e4db28e7411cea0ce2767d4",
+  "onnx_sha256": "ee3a1a3517e460529fd4d458e1dbb51b06149ff6ccde406d43f281b15dba1550",
+  "opset": 17,
+  "seen_tokens": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    10,
+    15,
+    20,
+    25,
+    26,
+    27,
+    31,
+    50,
+    51,
+    52,
+    60,
+    62,
+    75,
+    100
+  ],
+  "constant_range": [
+    2.0,
+    11.1
+  ]
+}

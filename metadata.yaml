@@ -1,7 +1,7 @@
 name: astrbot_plugin_tja_generator
 display_name: 太鼓谱面生成器
-desc: 在管理面板配置制谱要求或参考音频，检查参数并下载空白 TJA 模板。模型制谱与视频渲染待接入。
-version: "0.1.0"
+desc: 在管理面板使用本地 Transformer 生成 8 小节太鼓谱面，可引用参考音频并下载 TJA。
+version: "0.2.0"
 author: Rio
 repo: ""
 astrbot_version: ">=4.29.4,<5"

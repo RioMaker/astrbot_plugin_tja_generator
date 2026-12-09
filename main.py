@@ -1,10 +1,11 @@
 import asyncio
 
-from astrbot.api import AstrBotConfig
+from astrbot.api import AstrBotConfig, logger
 from astrbot.api.star import Context, Star, StarTools
 from astrbot.api.web import error_response, json_response, stream_response
 
 from .chart import ChartConfigError, ChartRequest
+from .first8 import FirstEightModel, GenerationOptions, InferenceBusyError
 
 PLUGIN_NAME = "astrbot_plugin_tja_generator"
 
@@ -14,11 +15,15 @@ class TjaGenerator(Star):
         super().__init__(context)
         self.config = config
         self.data_dir = StarTools.get_data_dir(PLUGIN_NAME)
+        self.model = FirstEightModel()
         context.register_web_api(
             f"/{PLUGIN_NAME}/check", self.check, ["GET"], "检查已保存的谱面配置"
         )
         context.register_web_api(
             f"/{PLUGIN_NAME}/template", self.template, ["GET"], "下载空白 TJA 模板"
+        )
+        context.register_web_api(
+            f"/{PLUGIN_NAME}/generate", self.generate, ["POST"], "生成 8 小节 TJA"
         )
 
     async def _read_request(self) -> ChartRequest:
@@ -37,6 +42,11 @@ class TjaGenerator(Star):
                 {"valid": False, "message": str(exc)},
                 headers={"Cache-Control": "no-store"},
             )
+        generation_error = ""
+        try:
+            GenerationOptions.from_config(self.config, chart)
+        except ChartConfigError as exc:
+            generation_error = str(exc)
         return json_response(
             {
                 "valid": True,
@@ -45,6 +55,7 @@ class TjaGenerator(Star):
                 "audio_name": chart.audio_name,
                 "render_video": chart.render_video,
                 "tja": chart.blank_tja(),
+                "generation_error": generation_error,
             },
             headers={"Cache-Control": "no-store"},
         )
@@ -63,8 +74,32 @@ class TjaGenerator(Star):
             },
         )
 
+    async def generate(self):
+        try:
+            chart = await self._read_request()
+            options = GenerationOptions.from_config(self.config, chart)
+            result = await asyncio.to_thread(self.model.generate, chart, options)
+        except ChartConfigError as exc:
+            return error_response(str(exc))
+        except InferenceBusyError as exc:
+            return error_response(str(exc), status_code=409)
+        except ImportError:
+            logger.exception("太鼓谱面模型依赖加载失败")
+            return error_response(
+                "模型依赖加载失败，请确认插件依赖 ONNX Runtime 和 NumPy 已安装。",
+                status_code=503,
+            )
+        except Exception:  # noqa: BLE001 - ONNX errors are logged at the Web API boundary.
+            logger.exception("太鼓谱面生成失败")
+            return error_response(
+                "模型加载或推理失败，请查看 AstrBot 日志。", status_code=503
+            )
+        return json_response(result, headers={"Cache-Control": "no-store"})
+
     async def terminate(self):
         routes = self.context.registered_web_apis
         routes[:] = [
-            entry for entry in routes if entry[1] not in (self.check, self.template)
+            entry
+            for entry in routes
+            if entry[1] not in (self.check, self.template, self.generate)
         ]

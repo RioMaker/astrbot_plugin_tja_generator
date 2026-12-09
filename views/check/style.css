@@ -24,7 +24,7 @@ button {
   color: var(--ink); background: var(--panel); border: 1px solid var(--border);
   cursor: pointer;
 }
-#download { background: var(--action); border-color: var(--action); color: var(--on-action); }
+#generate { background: var(--action); border-color: var(--action); color: var(--on-action); }
 button:disabled { opacity: .5; cursor: default; }
 :focus-visible { outline: 2px solid var(--action); outline-offset: 3px; }
 #status[data-error] { color: var(--error); }
