@@ -18,12 +18,21 @@ h1 { font-size: clamp(1.5rem, 4vw, 2rem); }
 h2 { font-size: 1.1rem; margin-bottom: 1rem; }
 p { color: var(--muted); line-height: 1.6; }
 header p { margin-top: .4rem; }
-.output-options {
-  display: flex; flex-wrap: wrap; gap: .5rem 1.1rem; margin: 1.1rem 0 0; min-width: 0;
+.generation-parameters, .output-options {
+  margin: 1.1rem 0 0; min-width: 0;
   padding: .65rem 1rem .8rem; border: 1px solid var(--border); border-radius: .5rem;
   background: var(--panel);
 }
-.output-options legend { padding: 0 .25rem; font-weight: 600; }
+.generation-parameters legend, .output-options legend { padding: 0 .25rem; font-weight: 600; }
+.parameter-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .9rem; }
+.parameter-field { display: grid; grid-template-rows: auto auto 1fr; gap: .35rem; }
+.parameter-field label { font-weight: 600; }
+.parameter-field input {
+  width: 100%; min-width: 0; padding: .5rem .65rem; border: 1px solid var(--border);
+  border-radius: .4rem; font: inherit; color: var(--ink); background: var(--page);
+}
+.parameter-field small { color: var(--muted); line-height: 1.5; }
+.output-options { display: flex; flex-wrap: wrap; gap: .5rem 1.1rem; }
 .output-options label { display: inline-flex; align-items: baseline; gap: .38rem; }
 .output-options input { accent-color: var(--action); }
 .actions { display: flex; gap: .65rem; flex-wrap: wrap; margin: 1.3rem 0 .7rem; }
@@ -47,5 +56,6 @@ section p { margin-top: .7rem; font-size: .9rem; }
 #video-preview { display: block; width: 100%; background: #12202b; border-radius: .45rem; }
 .download-link { display: inline-block; margin-top: .8rem; text-decoration: none; }
 @media (max-width: 40rem) {
+  .parameter-grid { grid-template-columns: 1fr; }
   #result:not([hidden]) { grid-template-columns: 1fr; }
 }

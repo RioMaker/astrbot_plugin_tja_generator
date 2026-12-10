@@ -38,7 +38,9 @@ class GenerationOptions:
     top_p: float = 1.0
 
     @classmethod
-    def from_config(cls, config: Mapping, chart: ChartRequest) -> "GenerationOptions":
+    def from_config(
+        cls, config: Mapping, chart: ChartRequest, *, parameters: Mapping | None = None
+    ) -> "GenerationOptions":
         if chart.beats > MAX_BEATS:
             raise ChartConfigError(f"当前模型支持生成 1～{MAX_BEATS} 拍的谱面。")
         if not 120 <= chart.bpm <= 240:
@@ -54,7 +56,9 @@ class GenerationOptions:
         grid = model.get("subdivision", "16")
         if pressure not in PRESSURES or style not in STYLES or grid not in SUBDIVISIONS:
             raise ChartConfigError("请从列表中选择局部压力、配色倾向和每小节细分。")
-        constant = configured_difficulty_constant(config.get("chart", {}), model)
+        constant = configured_difficulty_constant(
+            config.get("chart", {}), model, parameters
+        )
 
         sampling = config.get("sampling", {})
         if not isinstance(sampling, Mapping):

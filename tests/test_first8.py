@@ -142,6 +142,35 @@ class FirstEightTests(unittest.TestCase):
         with self.assertRaisesRegex(chart_module.ChartConfigError, "难度系数"):
             generate()
 
+    def test_page_parameters_apply_only_to_the_current_request(self):
+        self.config["chart"].update(bpm=150.5, beats=20, difficulty_constant=9.1)
+        extensions = SCHEMA["audio_files"]["file_types"]
+        parameters = {"bpm": 180.25, "beats": 7, "difficulty_constant": 0}
+        chart = chart_module.ChartRequest.from_config(
+            self.config, ROOT, extensions, parameters=parameters
+        )
+        options = first8.GenerationOptions.from_config(
+            self.config, chart, parameters=parameters
+        )
+        self.assertEqual((chart.bpm, chart.beats), (180.25, 7))
+        self.assertIsNone(options.source_constant)
+        self.assertIn("#MEASURE 3/4", chart.blank_tja())
+        defaults = chart_module.ChartRequest.from_config(self.config, ROOT, extensions)
+        self.assertEqual((defaults.bpm, defaults.beats), (150.5, 20))
+        self.assertEqual(
+            first8.GenerationOptions.from_config(self.config, defaults).source_constant,
+            9.1,
+        )
+
+        with self.assertRaisesRegex(chart_module.ChartConfigError, "总拍数"):
+            chart_module.ChartRequest.from_config(
+                self.config, ROOT, extensions, parameters={"beats": -1}
+            )
+        with self.assertRaisesRegex(chart_module.ChartConfigError, "难度系数"):
+            first8.GenerationOptions.from_config(
+                self.config, chart, parameters={"difficulty_constant": -1}
+            )
+
     def test_sparse_grid_still_contains_notes_at_supported_bpm_boundaries(self):
         for bpm, subdivision, beats in ((120, 4, 1), (120, 4, 32), (240, 48, 32)):
             with self.subTest(bpm=bpm, subdivision=subdivision, beats=beats):

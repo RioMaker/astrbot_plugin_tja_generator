@@ -11,7 +11,7 @@ _LEGACY_SETTING = -1
 
 
 class ChartConfigError(ValueError):
-    """A saved setting prevents the chart request from being used."""
+    """An invalid setting prevents the chart request from being used."""
 
 
 def _header_text(value: object, label: str) -> str:
@@ -42,9 +42,11 @@ def _integer(value: object, label: str, minimum: int, maximum: int) -> int:
     return value
 
 
-def _configured_beats(chart: Mapping) -> int:
+def _configured_beats(chart: Mapping, parameters: Mapping | None = None) -> int:
     beats = chart.get("beats", _LEGACY_SETTING)
-    if beats == _LEGACY_SETTING:
+    if parameters is not None and "beats" in parameters:
+        beats = parameters["beats"]
+    elif beats == _LEGACY_SETTING:
         measures = _integer(
             chart.get("measures", 8), "小节数", 1, MAX_TEMPLATE_MEASURES
         )
@@ -52,9 +54,13 @@ def _configured_beats(chart: Mapping) -> int:
     return _integer(beats, "总拍数", 1, MAX_TEMPLATE_MEASURES * BEATS_PER_MEASURE)
 
 
-def configured_difficulty_constant(chart: Mapping, model: Mapping) -> float:
+def configured_difficulty_constant(
+    chart: Mapping, model: Mapping, parameters: Mapping | None = None
+) -> float:
     value = chart.get("difficulty_constant", _LEGACY_SETTING)
-    if value == _LEGACY_SETTING:
+    if parameters is not None and "difficulty_constant" in parameters:
+        value = parameters["difficulty_constant"]
+    elif value == _LEGACY_SETTING:
         value = model.get("source_constant", 0.0)
     constant = _number(value, "难度系数")
     if constant != 0 and not 2.0 <= constant <= 11.1:
@@ -147,7 +153,12 @@ class ChartRequest:
 
     @classmethod
     def from_config(
-        cls, config: Mapping, data_dir: Path, audio_extensions: list[str]
+        cls,
+        config: Mapping,
+        data_dir: Path,
+        audio_extensions: list[str],
+        *,
+        parameters: Mapping | None = None,
     ) -> "ChartRequest":
         mode = config.get("input_mode")
         if mode not in ("parameters", "audio"):
@@ -159,9 +170,10 @@ class ChartRequest:
         course = chart.get("course")
         if course not in ("Easy", "Normal", "Hard", "Oni", "Edit"):
             raise ChartConfigError("请从难度列表中选择一个谱面难度。")
-        bpm = _number(chart.get("bpm"), "起始 BPM")
+        parameters = parameters or {}
+        bpm = _number(parameters.get("bpm", chart.get("bpm")), "BPM")
         if bpm <= 0:
-            raise ChartConfigError("起始 BPM 必须大于 0。")
+            raise ChartConfigError("BPM 必须大于 0。")
         requirements = config.get("requirements")
         if not isinstance(requirements, str):
             raise ChartConfigError("制谱要求应为文本。")
@@ -181,7 +193,7 @@ class ChartRequest:
             level=_integer(chart.get("level"), "星级", 1, 10),
             bpm=bpm,
             offset=_number(chart.get("offset"), "音频偏移"),
-            beats=_configured_beats(chart),
+            beats=_configured_beats(chart, parameters),
             audio_name=audio_name,
             render_video=render_video,
             audio_path=audio_path,
