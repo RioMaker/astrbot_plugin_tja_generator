@@ -1,24 +1,33 @@
 const bridge = window.AstrBotPluginView || window.AstrBotPluginPage;
 const form = document.getElementById("generation-form");
-const parameterFields = document.getElementById("generation-parameters");
-const parameterInputs = [...parameterFields.querySelectorAll("input")];
-const templateInputs = parameterInputs.filter((input) => input.name !== "difficulty_constant");
-const checkButton = document.getElementById("check");
-const generateButton = document.getElementById("generate");
+const editor = document.getElementById("editor");
 const outputOptions = document.getElementById("output-options");
-const outputTja = document.getElementById("output-tja");
 const outputMp4 = document.getElementById("output-mp4");
+const outputTja = document.getElementById("output-tja");
+const generateButton = document.getElementById("generate");
+const checkButton = document.getElementById("check");
 const downloadTemplateButton = document.getElementById("download");
 const downloadGeneratedButton = document.getElementById("download-generated");
-const result = document.getElementById("result");
-const requestContext = document.getElementById("request-context");
-const status = document.getElementById("status");
-const preview = document.getElementById("preview");
-const previewTitle = document.getElementById("preview-title");
-const generationDetails = document.getElementById("generation-details");
+const downloadVideo = document.getElementById("download-video");
 const videoResult = document.getElementById("video-result");
 const videoPreview = document.getElementById("video-preview");
-const downloadVideo = document.getElementById("download-video");
+const previewTitle = document.getElementById("preview-title");
+const preview = document.getElementById("preview");
+const previewEmpty = document.getElementById("preview-empty");
+const generationDetails = document.getElementById("generation-details");
+const status = document.getElementById("status");
+
+const pageHints = {
+  input_mode: "",
+  audio_files: "音频模式下使用所选文件，BPM 和偏移由谱面参数指定。",
+  requirements: "制谱备注。模型使用页面上的结构化参数。",
+  "chart.course": "模型生成支持鬼谱和里谱。",
+  "chart.bpm": "模型生成支持 120～240 BPM。",
+  "chart.beats": "每小节 4 拍。模型生成 1～32 拍，空白模板最长 1024 拍。",
+  "chart.difficulty_constant": "填 0 表示不指定，或填 2.0～11.1。",
+};
+
+let schema = {};
 let ready = false;
 let generated = null;
 let videoUrl = null;
@@ -29,21 +38,172 @@ function setStatus(message, error = false) {
 }
 
 function setBusy(busy) {
+  editor.disabled = busy || !ready;
+  outputOptions.disabled = editor.disabled;
+  generateButton.disabled = editor.disabled;
+  downloadTemplateButton.disabled = editor.disabled;
   checkButton.disabled = busy;
-  parameterFields.disabled = busy || !ready;
-  generateButton.disabled = busy || !ready;
-  outputOptions.disabled = busy || !ready;
-  downloadTemplateButton.disabled = busy || !ready;
-  downloadGeneratedButton.disabled = busy || !generated;
+  downloadGeneratedButton.disabled = busy;
 }
 
-function readParameters(inputs = parameterInputs) {
-  const parameters = {};
-  for (const input of inputs) {
-    if (!input.reportValidity()) return null;
-    parameters[input.name] = input.valueAsNumber;
+async function runAction(message, action) {
+  setBusy(true);
+  setStatus(message);
+  try {
+    await action();
+  } catch (error) {
+    setStatus(error.message || "操作失败，请重试。", true);
+  } finally {
+    setBusy(false);
   }
-  return parameters;
+}
+
+function fileControl(meta, selection, audio) {
+  const select = document.createElement("select");
+  select.add(new Option("请选择参考音频", ""));
+  for (const file of audio) select.add(new Option(file.name, file.reference));
+  if (Array.isArray(selection) && selection.length === 1) {
+    const stored = selection[0];
+    if (audio.some((file) => file.reference === stored)) select.value = stored;
+  }
+
+  const uploader = document.createElement("input");
+  uploader.type = "file";
+  uploader.accept = meta.file_types.map((extension) => "." + extension).join(",");
+  uploader.hidden = true;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = "上传音频";
+  button.addEventListener("click", () => uploader.click());
+  uploader.addEventListener("change", async () => {
+    const file = uploader.files[0];
+    if (!file) return;
+    await runAction("正在上传参考音频…", async () => {
+      const uploaded = await bridge.upload("audio", file);
+      select.add(new Option(uploaded.name, uploaded.reference));
+      select.value = uploaded.reference;
+      setStatus("已选中 " + uploaded.name + "。");
+    });
+    uploader.value = "";
+  });
+  const controls = document.createElement("div");
+  controls.className = "file-controls";
+  controls.append(select, button, uploader);
+  return { input: select, controls };
+}
+
+function renderField(container, path, meta, value, audio) {
+  const wrapper = document.createElement("div");
+  wrapper.className = "field";
+  wrapper.dataset.setting = path;
+  const label = document.createElement("label");
+  label.textContent = meta.description;
+
+  let input;
+  let controls;
+  if (meta.type === "file") {
+    ({ input, controls } = fileControl(meta, value, audio));
+  } else if (meta.options) {
+    input = document.createElement("select");
+    meta.options.forEach((option, index) => {
+      input.add(new Option(meta.labels?.[index] ?? option, option));
+    });
+    input.value = value ?? "";
+  } else if (meta.type === "text") {
+    input = document.createElement("textarea");
+    input.rows = 3;
+    input.value = value ?? "";
+  } else {
+    input = document.createElement("input");
+    input.type = { int: "number", float: "number", bool: "checkbox" }[meta.type] ?? "text";
+    if (input.type === "number") {
+      input.step = meta.type === "int" ? "1" : "any";
+      if (meta.slider) {
+        input.min = meta.slider.min;
+        input.max = meta.slider.max;
+      }
+    }
+    if (input.type === "checkbox") input.checked = value === true;
+    else input.value = value ?? "";
+  }
+
+  input.id = "setting-" + path.replaceAll(".", "-");
+  input.name = path;
+  label.htmlFor = input.id;
+  wrapper.append(label, controls ?? input);
+  const hint = pageHints[path] ?? meta.hint;
+  if (hint) {
+    const note = document.createElement("small");
+    note.id = input.id + "-hint";
+    note.textContent = hint;
+    input.setAttribute("aria-describedby", note.id);
+    wrapper.append(note);
+  }
+  container.append(wrapper);
+}
+
+function renderGroup(key, meta, values) {
+  const advanced = key === "sampling";
+  const panel = document.createElement(advanced ? "details" : "section");
+  panel.className = "panel " + (advanced ? "advanced-panel" : "settings-panel");
+  const heading = document.createElement(advanced ? "summary" : "h2");
+  heading.textContent = meta.description;
+  const fields = document.createElement("div");
+  fields.className = key === "chart" ? "fields chart-fields" : "fields";
+  const items = key === "chart" && meta.items.title
+    ? { title: meta.items.title, ...meta.items }
+    : meta.items;
+  for (const [name, field] of Object.entries(items)) {
+    renderField(fields, key + "." + name, field, values?.[name], []);
+  }
+  panel.append(heading, fields);
+  return panel;
+}
+
+function renderSettings(data) {
+  const chart = document.getElementById("chart-fields");
+  const source = document.getElementById("source-fields");
+  const models = document.getElementById("model-fields");
+  for (const [key, meta] of Object.entries(data.schema)) {
+    if (key === "render_video") continue;
+    if (meta.type === "object") {
+      (key === "chart" ? chart : models).append(renderGroup(key, meta, data.settings[key]));
+    } else {
+      renderField(source, key, meta, data.settings[key], data.audio);
+    }
+  }
+
+  const inputMode = form.elements.namedItem("input_mode");
+  const audioField = source.querySelector('[data-setting="audio_files"]');
+  const updateAudioVisibility = () => {
+    audioField.hidden = inputMode.value !== "audio";
+  };
+  inputMode.addEventListener("change", updateAudioVisibility);
+  updateAudioVisibility();
+  document.getElementById("source-panel").hidden = false;
+
+  (data.settings.render_video === true ? outputMp4 : outputTja).checked = true;
+  updateGenerateLabel();
+  schema = data.schema;
+}
+
+function readFields(fields, prefix = "") {
+  const values = {};
+  for (const [key, meta] of Object.entries(fields)) {
+    const path = prefix + key;
+    if (meta.type === "object") {
+      values[key] = readFields(meta.items, path + ".");
+    } else if (path === "render_video") {
+      values[key] = outputMp4.checked;
+    } else {
+      const input = form.elements.namedItem(path);
+      if (meta.type === "file") values[key] = input.value ? [input.value] : [];
+      else if (input.type === "number") values[key] = input.valueAsNumber;
+      else if (input.type === "checkbox") values[key] = input.checked;
+      else values[key] = input.value;
+    }
+  }
+  return values;
 }
 
 function updateGenerateLabel() {
@@ -58,7 +218,8 @@ function showVideo(base64) {
     URL.revokeObjectURL(videoUrl);
     videoUrl = null;
   }
-  videoResult.hidden = true;
+  videoResult.hidden = !base64;
+  downloadVideo.hidden = !base64;
   if (!base64) return;
 
   const binary = atob(base64);
@@ -67,115 +228,95 @@ function showVideo(base64) {
   videoUrl = URL.createObjectURL(new Blob([bytes], { type: "video/mp4" }));
   videoPreview.src = videoUrl;
   downloadVideo.href = videoUrl;
-  videoResult.hidden = false;
 }
 
-async function checkSettings() {
-  const loadingDefaults = !ready;
-  const parameters = loadingDefaults ? {} : readParameters();
-  if (!parameters) return;
-  setBusy(true);
-  generated = null;
-  showVideo();
-  result.hidden = true;
-  requestContext.hidden = true;
-  setStatus(loadingDefaults ? "正在读取已保存的配置…" : "正在检查本次参数…");
-  try {
-    const report = await bridge.apiGet("check", parameters);
-    if (loadingDefaults) {
-      for (const input of parameterInputs) {
-        input.value = report.defaults?.[input.name] ?? "";
-      }
-      (report.render_video ? outputMp4 : outputTja).checked = true;
-      updateGenerateLabel();
-      ready = true;
-    }
-    if (!report.valid) {
-      setStatus(report.message, true);
-      return;
-    }
-    document.getElementById("mode").textContent = report.mode === "audio" ? "音频 + 参数" : "仅参数";
-    document.getElementById("audio").textContent = report.audio_name || "未使用";
-    document.getElementById("requirements").textContent = report.requirements || "未填写";
-    preview.textContent = report.tja;
-    previewTitle.textContent = "空白 TJA 模板";
-    generationDetails.hidden = true;
-    requestContext.hidden = false;
-    result.hidden = false;
-    setStatus(report.generation_error || "参数检查通过，可以生成谱面。", Boolean(report.generation_error));
-  } catch (error) {
-    setStatus(error.message || "读取失败，请重新检查。", true);
-  } finally {
-    setBusy(false);
+function showPreview(title, tja) {
+  previewTitle.textContent = title;
+  preview.textContent = tja;
+  preview.hidden = false;
+  previewEmpty.hidden = true;
+}
+
+function previewTemplate(report) {
+  if (!report.valid) {
+    setStatus(report.message, true);
+    return;
   }
+  generated = null;
+  downloadGeneratedButton.hidden = true;
+  generationDetails.hidden = true;
+  showVideo();
+  showPreview("空白 TJA 模板", report.tja);
+  setStatus(report.generation_error || "参数检查通过，可以生成谱面。", Boolean(report.generation_error));
+}
+
+async function loadSettings() {
+  await runAction("正在读取插件设置…", async () => {
+    if (!bridge) throw new Error("请从 AstrBot 管理面板侧栏打开「TJA生成器」。");
+    const [data, report] = await Promise.all([bridge.apiGet("settings"), bridge.apiGet("check")]);
+    renderSettings(data);
+    ready = true;
+    previewTemplate(report);
+  });
+}
+
+function downloadTja(tja, filename) {
+  const file = new Blob([tja], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(file);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 outputOptions.addEventListener("change", updateGenerateLabel);
+checkButton.addEventListener("click", () => {
+  if (!ready) return loadSettings();
+  return runAction("正在检查本次参数…", async () => {
+    previewTemplate(await bridge.apiPost("check", { settings: readFields(schema) }));
+  });
+});
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (generateButton.disabled) return;
-  const parameters = readParameters();
-  if (!parameters) return;
-  const renderVideo = outputMp4.checked;
-  setBusy(true);
-  setStatus(renderVideo ? "正在生成谱面和 MP4…" : "正在用 Transformer 生成谱面…");
-  try {
-    const { video_mp4: videoMp4, video_error: videoError, ...chart } = await bridge.apiPost("generate", {
-      ...parameters,
-      render_video: renderVideo,
-    });
-    generated = chart;
-    preview.textContent = generated.tja;
-    previewTitle.textContent = "生成的 TJA";
-    generationDetails.textContent = `${generated.beats} 拍 · ${generated.hits} 打 · 种子 ${generated.seed} · 模型 ${generated.model}`;
+  const settings = readFields(schema);
+  await runAction(settings.render_video ? "正在生成谱面和 MP4…" : "正在生成谱面…", async () => {
+    generated = await bridge.apiPost("generate", { settings });
+    showPreview("生成的 TJA", generated.tja);
+    generationDetails.textContent = generated.beats + " 拍 · " + generated.hits + " 打 · 种子 " + generated.seed;
+    generationDetails.title = "模型 " + generated.model;
     generationDetails.hidden = false;
-    result.hidden = false;
-    showVideo(videoMp4);
+    downloadGeneratedButton.hidden = false;
+    showVideo(generated.video_mp4);
+    const message = generated.video_error
+      ? "TJA 已生成。" + generated.video_error
+      : "生成完成，可以下载 " + (generated.video_mp4 ? "TJA 和 MP4。" : "TJA。");
     const audioHint = generated.audio_name ? "试打时请把参考音频放在 TJA 同目录。" : "";
-    const files = videoMp4 ? "TJA 和 MP4" : "TJA";
-    setStatus(videoError ? `TJA 已生成。${videoError}` : `生成完成，可以下载 ${files}。${audioHint}`, Boolean(videoError));
-  } catch (error) {
-    setStatus(error.message || "生成失败，请检查本次参数。", true);
-  } finally {
-    setBusy(false);
-  }
+    setStatus(message + audioHint, Boolean(generated.video_error));
+  });
 });
 
 downloadGeneratedButton.addEventListener("click", () => {
-  const file = new Blob([generated.tja], { type: "text/plain;charset=utf-8" });
-  const url = URL.createObjectURL(file);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = "chart-generated.tja";
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  downloadTja(generated.tja, "chart-generated.tja");
 });
-
-downloadTemplateButton.addEventListener("click", async () => {
-  const parameters = readParameters(templateInputs);
-  if (!parameters) return;
-  setBusy(true);
-  try {
-    await bridge.download("template", parameters, "chart-template.tja");
-    setStatus("已请求下载 chart-template.tja。");
-  } catch (error) {
-    setStatus(error.message || "下载失败，请检查本次参数。", true);
-  } finally {
-    setBusy(false);
-  }
-});
-checkButton.addEventListener("click", checkSettings);
+downloadTemplateButton.addEventListener("click", () => runAction("正在准备空白 TJA…", async () => {
+  const report = await bridge.apiPost("check", { settings: readFields(schema) });
+  if (!report.valid) throw new Error(report.message);
+  downloadTja(report.tja, "chart-template.tja");
+  setStatus("已下载空白 TJA 模板。");
+}));
 
 function applyTheme(context) {
   document.documentElement.style.colorScheme = context.isDark ? "dark" : "light";
 }
 
 try {
-  if (!bridge) throw new Error("请从 AstrBot 管理面板的侧栏打开「TJA生成器」。");
+  if (!bridge) throw new Error("请从 AstrBot 管理面板侧栏打开「TJA生成器」。");
   applyTheme(await bridge.ready());
   bridge.onContext(applyTheme);
-  await checkSettings();
+  await loadSettings();
 } catch (error) {
   setStatus(error.message || "连接 AstrBot 管理面板失败，请刷新页面。", true);
 }

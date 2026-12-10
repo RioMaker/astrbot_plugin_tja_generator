@@ -5,13 +5,29 @@ from math import isfinite
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.star import Context, Star, StarTools
-from astrbot.api.web import error_response, json_response, request, stream_response
+from astrbot.api.web import (
+    PluginUploadFile,
+    error_response,
+    json_response,
+    request,
+    stream_response,
+)
 
-from .chart import ChartConfigError, ChartRequest, migrate_generation_settings
+from .chart import (
+    AUDIO_REFERENCE_PREFIX,
+    ChartConfigError,
+    ChartRequest,
+    audio_directory,
+    audio_filename,
+    available_audio,
+    migrate_generation_settings,
+)
 from .first8 import FirstEightModel, GenerationOptions, InferenceBusyError
+from .page_config import apply_page_settings, page_defaults, visible_schema
 from .video import VideoRenderError, render_mp4
 
 PLUGIN_NAME = "astrbot_plugin_tja_generator"
+MAX_AUDIO_BYTES = 500 * 1024 * 1024
 PAGE_PARAMETERS = {
     "bpm": (float, "BPM"),
     "beats": (int, "总拍数"),
@@ -40,8 +56,20 @@ class TjaGenerator(Star):
             config.save_config()
         self.data_dir = StarTools.get_data_dir(PLUGIN_NAME)
         self.model = FirstEightModel()
+        self.page_schema = visible_schema(config.schema)
+        self.audio_extensions = config.schema["audio_files"]["file_types"]
+        self.audio_upload_lock = asyncio.Lock()
         context.register_web_api(
-            f"/{PLUGIN_NAME}/check", self.check, ["GET"], "检查本次谱面参数"
+            f"/{PLUGIN_NAME}/settings",
+            self.settings,
+            ["GET"],
+            "读取生成页参数和参考音频",
+        )
+        context.register_web_api(
+            f"/{PLUGIN_NAME}/audio", self.upload_audio, ["POST"], "上传参考音频"
+        )
+        context.register_web_api(
+            f"/{PLUGIN_NAME}/check", self.check, ["GET", "POST"], "检查本次谱面参数"
         )
         context.register_web_api(
             f"/{PLUGIN_NAME}/template", self.template, ["GET"], "下载空白 TJA 模板"
@@ -61,13 +89,71 @@ class TjaGenerator(Star):
                 defaults[key] = value
         return defaults
 
-    async def _read_request(self, parameters: Mapping) -> ChartRequest:
+    def _request_settings(self, payload: object) -> tuple[Mapping, Mapping]:
+        if not isinstance(payload, Mapping):
+            raise ChartConfigError("本次输出需要使用 JSON 对象。")
+        settings = payload.get("settings", {})
+        config = apply_page_settings(self.config, self.page_schema, settings)
+        return config, {**payload, **settings.get("chart", {})}
+
+    async def _read_request(self, config: Mapping, parameters: Mapping) -> ChartRequest:
         return await asyncio.to_thread(
             ChartRequest.from_config,
-            self.config,
+            config,
             self.data_dir,
-            self.config.schema["audio_files"]["file_types"],
+            self.audio_extensions,
             parameters=parameters,
+        )
+
+    async def settings(self):
+        try:
+            audio = await asyncio.to_thread(
+                available_audio, self.data_dir, self.audio_extensions
+            )
+        except (ChartConfigError, OSError, RuntimeError):
+            logger.warning("无法列出太鼓谱面生成器的参考音频", exc_info=True)
+            audio = []
+        return json_response(
+            {
+                "schema": self.page_schema,
+                "settings": page_defaults(self.config, self.page_schema),
+                "audio": audio,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def upload_audio(self):
+        uploads = (await request.files()).getlist("file")
+        if len(uploads) != 1 or not isinstance(uploads[0], PluginUploadFile):
+            return error_response("请选择一个参考音频。")
+        upload = uploads[0]
+        try:
+            name = audio_filename(upload.filename or "", self.audio_extensions)
+            if not await upload.read(1):
+                raise ChartConfigError("参考音频必须是非空文件。")
+            await upload.seek(0)
+            folder = audio_directory(self.data_dir)
+            folder.mkdir(parents=True, exist_ok=True)
+            async with self.audio_upload_lock:
+                original = folder / name
+                destination = original
+                suffix = 2
+                while destination.exists() or destination.is_symlink():
+                    destination = folder / f"{original.stem}-{suffix}{original.suffix}"
+                    suffix += 1
+                await upload.save(destination, max_bytes=MAX_AUDIO_BYTES)
+        except ChartConfigError as exc:
+            return error_response(str(exc))
+        except ValueError:
+            return error_response("参考音频超过 500 MiB 上传限制。", status_code=413)
+        except (OSError, RuntimeError):
+            logger.exception("太鼓谱面生成器无法保存参考音频")
+            return error_response("无法保存参考音频，请稍后重试。", status_code=503)
+        return json_response(
+            {
+                "name": destination.name,
+                "reference": f"{AUDIO_REFERENCE_PREFIX}{destination.name}",
+            }
         )
 
     async def check(self):
@@ -76,8 +162,12 @@ class TjaGenerator(Star):
             "render_video": self.config.get("render_video") is True,
         }
         try:
-            parameters = _query_parameters()
-            chart = await self._read_request(parameters)
+            if request.method == "POST":
+                payload = await request.json(default={})
+                config, parameters = self._request_settings(payload)
+            else:
+                config, parameters = self.config, _query_parameters()
+            chart = await self._read_request(config, parameters)
         except ChartConfigError as exc:
             return json_response(
                 {**defaults, "valid": False, "message": str(exc)},
@@ -85,7 +175,7 @@ class TjaGenerator(Star):
             )
         generation_error = ""
         try:
-            GenerationOptions.from_config(self.config, chart, parameters=parameters)
+            GenerationOptions.from_config(config, chart, parameters=parameters)
         except ChartConfigError as exc:
             generation_error = str(exc)
         return json_response(
@@ -103,7 +193,7 @@ class TjaGenerator(Star):
 
     async def template(self):
         try:
-            chart = await self._read_request(_query_parameters())
+            chart = await self._read_request(self.config, _query_parameters())
         except ChartConfigError as exc:
             return error_response(str(exc))
         return stream_response(
@@ -118,14 +208,13 @@ class TjaGenerator(Star):
     async def generate(self):
         try:
             payload = await request.json(default={})
-            if not isinstance(payload, dict):
-                raise ChartConfigError("本次输出需要使用 JSON 对象。")
-            chart = await self._read_request(payload)
+            config, parameters = self._request_settings(payload)
+            chart = await self._read_request(config, parameters)
             render_video = payload.get("render_video", chart.render_video)
             if not isinstance(render_video, bool):
                 raise ChartConfigError("请选择是否同时导出 MP4。")
             options = GenerationOptions.from_config(
-                self.config, chart, parameters=payload
+                config, chart, parameters=parameters
             )
             result = await asyncio.to_thread(self.model.generate, chart, options)
         except ChartConfigError as exc:
@@ -161,8 +250,11 @@ class TjaGenerator(Star):
 
     async def terminate(self):
         routes = self.context.registered_web_apis
-        routes[:] = [
-            entry
-            for entry in routes
-            if entry[1] not in (self.check, self.template, self.generate)
-        ]
+        handlers = (
+            self.settings,
+            self.upload_audio,
+            self.check,
+            self.template,
+            self.generate,
+        )
+        routes[:] = [entry for entry in routes if entry[1] not in handlers]

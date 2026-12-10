@@ -7,6 +7,7 @@ from pathlib import Path
 
 BEATS_PER_MEASURE = 4
 MAX_TEMPLATE_MEASURES = 256
+AUDIO_REFERENCE_PREFIX = "files/audio_files/"
 _LEGACY_SETTING = -1
 
 
@@ -94,19 +95,7 @@ def migrate_generation_settings(config: Mapping) -> bool:
     return updated
 
 
-def _uploaded_audio(
-    references: object, data_dir: Path, extensions: list[str]
-) -> tuple[str, Path]:
-    if not isinstance(references, list) or len(references) != 1:
-        raise ChartConfigError(
-            "音频模式需要一个参考音频，请在插件配置中选好一个文件再保存。"
-        )
-
-    reference = references[0]
-    prefix = "files/audio_files/"
-    if not isinstance(reference, str) or not reference.startswith(prefix):
-        raise ChartConfigError("请从「参考音频」中选择已上传的文件。")
-    name = reference.removeprefix(prefix)
+def audio_filename(name: str, extensions: list[str]) -> str:
     if (
         not name
         or any(char in name for char in "/\\:")
@@ -115,18 +104,57 @@ def _uploaded_audio(
         raise ChartConfigError("音频文件名无效，请重命名后重新上传。")
     if Path(name).suffix[1:].lower() not in extensions:
         raise ChartConfigError("音频格式应为 " + "、".join(extensions) + "。")
+    return name
 
+
+def audio_directory(data_dir: Path) -> Path:
     folder = data_dir.resolve() / "files" / "audio_files"
+    if folder.resolve() != folder:
+        raise ChartConfigError("参考音频目录应位于本插件的文件目录内。")
+    return folder
+
+
+def _uploaded_audio(
+    references: object, data_dir: Path, extensions: list[str]
+) -> tuple[str, Path]:
+    if not isinstance(references, list) or len(references) != 1:
+        raise ChartConfigError("音频模式需要一个参考音频，请上传或选择一个文件。")
+
+    reference = references[0]
+    if not isinstance(reference, str) or not reference.startswith(
+        AUDIO_REFERENCE_PREFIX
+    ):
+        raise ChartConfigError("请从「参考音频」中选择已上传的文件。")
+    name = audio_filename(reference.removeprefix(AUDIO_REFERENCE_PREFIX), extensions)
+
     try:
+        folder = audio_directory(data_dir)
         path = (folder / name).resolve(strict=True)
         if path.parent != folder:
             raise ChartConfigError("参考音频必须位于本插件的音频上传目录。")
         info = path.stat()
     except (OSError, RuntimeError) as exc:
-        raise ChartConfigError("无法读取参考音频，请在配置中重新上传并保存。") from exc
+        raise ChartConfigError("无法读取参考音频，请重新上传或选择文件。") from exc
     if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
         raise ChartConfigError("参考音频必须是非空文件，请重新上传。")
     return name, path
+
+
+def available_audio(data_dir: Path, extensions: list[str]) -> list[dict[str, str]]:
+    folder = audio_directory(data_dir)
+    if not folder.exists():
+        return []
+    files = []
+    for entry in sorted(folder.iterdir(), key=lambda item: item.name.casefold()):
+        if entry.suffix[1:].lower() not in extensions:
+            continue
+        reference = f"{AUDIO_REFERENCE_PREFIX}{entry.name}"
+        try:
+            name, _ = _uploaded_audio([reference], data_dir, extensions)
+        except ChartConfigError:
+            continue
+        files.append({"name": name, "reference": reference})
+    return files
 
 
 @dataclass(frozen=True)

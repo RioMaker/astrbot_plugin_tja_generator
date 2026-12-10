@@ -3,70 +3,59 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>谱面配置与生成</title>
+  <title>TJA 生成器</title>
   <link rel="stylesheet" href="./style.css">
   <script type="module" src="./app.js"></script>
 </head>
 <body>
   <main>
-    <header>
-      <h1>谱面配置与生成</h1>
-      <p>从插件配置读取初始值，可在此调整本次生成参数。</p>
-    </header>
-    <form id="generation-form">
-      <fieldset class="generation-parameters" id="generation-parameters" disabled>
-        <legend>生成参数</legend>
-        <div class="parameter-grid">
-          <div class="parameter-field">
-            <label for="bpm">BPM（速度）</label>
-            <input id="bpm" name="bpm" type="number" min="0" step="any" required aria-describedby="bpm-hint">
-            <small id="bpm-hint">生成谱面支持 120～240 BPM。</small>
-          </div>
-          <div class="parameter-field">
-            <label for="beats">总拍数</label>
-            <input id="beats" name="beats" type="number" min="1" max="1024" step="1" required aria-describedby="beats-hint">
-            <small id="beats-hint">生成谱面支持 1～32 拍，空白模板支持 1～1024 拍。</small>
-          </div>
-          <div class="parameter-field">
-            <label for="difficulty-constant">难度系数（定数）</label>
-            <input id="difficulty-constant" name="difficulty_constant" type="number" min="0" max="11.1" step="any" required aria-describedby="difficulty-hint">
-            <small id="difficulty-hint">填 0 表示不指定，或填 2.0～11.1。</small>
-          </div>
-        </div>
-      </fieldset>
-      <fieldset class="output-options" id="output-options" disabled>
-        <legend>本次输出</legend>
-        <label><input type="radio" name="output-format" id="output-tja" checked> 仅 TJA</label>
-        <label><input type="radio" name="output-format" id="output-mp4"> TJA + MP4 谱面视频</label>
-      </fieldset>
-      <div class="actions">
-        <button type="submit" id="generate" disabled>生成 TJA</button>
-        <button type="button" id="check" disabled>检查参数</button>
-        <button type="button" id="download-generated" disabled>下载生成的 TJA</button>
-        <button type="button" id="download" disabled>下载空白 TJA</button>
+    <header class="page-heading">
+      <div class="drum-mark" aria-hidden="true"><span></span><span></span><span></span></div>
+      <div>
+        <h1>TJA 生成器</h1>
+        <p>以插件设置为初始值，在这里调整本次谱面并导出。</p>
       </div>
+    </header>
+    <form class="workspace" id="generation-form" novalidate>
+      <fieldset class="editor" id="editor" aria-label="谱面设置" disabled>
+        <div id="chart-fields"></div>
+        <section class="panel source-panel" id="source-panel" hidden>
+          <h2>制谱方式与音频</h2>
+          <div class="fields" id="source-fields"></div>
+        </section>
+        <div class="panel-stack" id="model-fields"></div>
+      </fieldset>
+      <aside class="output" aria-label="输出与预览">
+        <section class="panel output-panel" aria-labelledby="output-heading">
+          <h2 id="output-heading">本次输出</h2>
+          <fieldset class="output-options" id="output-options" aria-labelledby="output-heading" disabled>
+            <label><input type="radio" name="render_video" id="output-tja" checked> 仅 TJA</label>
+            <label><input type="radio" name="render_video" id="output-mp4"> TJA + MP4 谱面视频</label>
+          </fieldset>
+          <div class="actions">
+            <button type="submit" class="primary" id="generate" disabled>生成 TJA</button>
+            <button type="button" id="check" disabled>检查参数</button>
+          </div>
+          <p id="status" class="status" role="status" aria-live="polite">正在读取插件设置…</p>
+        </section>
+        <section class="panel preview-panel" aria-labelledby="preview-title">
+          <div class="preview-heading">
+            <h2 id="preview-title">谱面预览</h2>
+            <p id="generation-details" hidden></p>
+          </div>
+          <p class="preview-empty" id="preview-empty">检查参数可预览空白模板。生成后可在此查看谱面。</p>
+          <div class="video-panel" id="video-result" hidden>
+            <video id="video-preview" aria-label="谱面视频预览" controls playsinline preload="metadata"></video>
+          </div>
+          <pre id="preview" tabindex="0" aria-labelledby="preview-title" hidden></pre>
+          <div class="downloads">
+            <button type="button" id="download-generated" hidden>下载生成的 TJA</button>
+            <a class="download-link" id="download-video" download="chart-preview.mp4" hidden>下载 MP4</a>
+            <button type="button" id="download" disabled>下载空白 TJA</button>
+          </div>
+        </section>
+      </aside>
     </form>
-    <p id="status" role="status" aria-live="polite">正在读取已保存的配置…</p>
-    <div id="result" hidden>
-      <section id="request-context" hidden>
-        <h2>制谱要求</h2>
-        <dl>
-          <dt>输入方式</dt><dd id="mode"></dd>
-          <dt>参考音频</dt><dd id="audio"></dd>
-          <dt>补充要求（备注）</dt><dd id="requirements"></dd>
-        </dl>
-      </section>
-      <section>
-        <h2 id="preview-title">空白 TJA 模板</h2>
-        <pre id="preview" tabindex="0" aria-labelledby="preview-title"></pre>
-        <p id="generation-details" hidden></p>
-      </section>
-      <section id="video-result" hidden>
-        <h2 id="video-title">谱面视频</h2>
-        <video id="video-preview" aria-labelledby="video-title" controls playsinline preload="metadata"></video>
-        <a class="download-link" id="download-video" download="chart-preview.mp4">下载 MP4</a>
-      </section>
-    </div>
   </main>
 </body>
 </html>

@@ -1,7 +1,7 @@
 name: astrbot_plugin_tja_generator
 display_name: 太鼓谱面生成器
 desc: 在管理面板按 BPM、总拍数和难度系数生成太鼓谱面，可下载 TJA 和 MP4 预览。
-version: "0.2.11"
+version: "0.2.12"
 author: Rio
 repo: ""
 astrbot_version: ">=4.29.4,<5"
