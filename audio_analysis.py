@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import itertools
 import math
 import subprocess
 import wave
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from shutil import which
@@ -19,6 +21,16 @@ MAX_MODEL_BPM = 240.0
 _N_FFT = 1024
 _HOP = 256
 
+RHYTHM_ROLES = ("sparse", "eighth", "triplet", "straight", "stream24", "mixed48")
+ROLE_TO_SUBDIVISION = {
+    "sparse": 4,
+    "eighth": 8,
+    "triplet": 12,
+    "straight": 16,
+    "stream24": 24,
+    "mixed48": 48,
+}
+
 
 class AudioAnalysisError(RuntimeError):
     """Raised when an input audio clip cannot be decoded or analyzed."""
@@ -32,6 +44,9 @@ class AudioAnalysis:
     offset: float
     beats: int
     bar_pressures: tuple[str, ...]
+    bar_styles: tuple[str, ...]
+    bar_subdivisions: tuple[int, ...]
+    bar_rhythm_roles: tuple[str, ...]
     style: str
     subdivision: str
     truncated: bool = False
@@ -306,50 +321,160 @@ def _estimate_offset_and_beats(
     return offset, beats, t0, active_end
 
 
-def _detect_subdivision(
-    onset_env: np.ndarray,
-    times: np.ndarray,
-    t0: float,
-    beats: int,
-    bpm: float,
-    difficulty_constant: float | None,
-) -> str:
+def _sample_grid_energy(
+    smooth_onset: np.ndarray,
+    fps: float,
+    start_t: float,
+    bar_beats: int,
+    beat_sec: float,
+    sub_positions: tuple[float, ...],
+) -> float:
+    if not len(smooth_onset) or bar_beats <= 0:
+        return 0.0
+    points = [
+        start_t + (beat + sub) * beat_sec
+        for beat in range(bar_beats)
+        for sub in sub_positions
+    ]
+    arr = np.array(points, dtype=np.float64)
+    max_t = (len(smooth_onset) - 1) / fps
+    arr = arr[(arr >= 0.0) & (arr <= max_t)]
+    if not len(arr):
+        return 0.0
+    indices = np.clip(np.rint(arr * fps).astype(int), 0, len(smooth_onset) - 1)
+    return float(smooth_onset[indices].mean())
+
+
+def _offbeat_ratio_slice(peak_times: np.ndarray, t0: float, bpm: float) -> float:
+    if len(peak_times) < 3:
+        return 0.45
     beat_sec = 60.0 / bpm
-    fps = (
-        1.0 / (times[1] - times[0]) if len(times) > 1 else (ANALYSIS_SAMPLE_RATE / _HOP)
-    )
-    smooth = np.convolve(onset_env, np.array([0.2, 0.6, 0.2]), mode="same")
-    if float(smooth.max(initial=0.0)) <= 1e-6:
-        return "16"
-
-    def grid_score(divisions_per_beat: int) -> float:
-        # Compare off-beat grid points only (exclude beat downbeats shared by 12 and 16).
-        offsets = [
-            t0 + (beat + sub / divisions_per_beat) * beat_sec
-            for beat in range(beats)
-            for sub in range(1, divisions_per_beat)
-        ]
-        if not offsets:
-            return 0.0
-        arr = np.array(offsets, dtype=np.float64)
-        arr = arr[arr <= times[-1]]
-        if not len(arr):
-            return 0.0
-        indices = np.clip(np.rint(arr * fps).astype(int), 0, len(smooth) - 1)
-        return float(smooth[indices].mean())
-
-    score_12 = grid_score(3)
-    score_16 = grid_score(4)
-    if score_12 > score_16 * 1.18 and score_12 > float(smooth.mean()) * 1.1:
-        if difficulty_constant is not None and difficulty_constant >= 9.0:
-            return "24"
-        return "12"
-    if difficulty_constant is not None and difficulty_constant <= 3.5:
-        return "8"
-    return "16"
+    phases = ((peak_times - t0) / beat_sec) % 1.0
+    dist = np.minimum(np.minimum(phases, 1.0 - phases), np.abs(phases - 0.5))
+    return float((dist > 0.14).mean())
 
 
-def _analyze_sections_and_style(
+def _segment_bars(measures: int, features: np.ndarray) -> list[tuple[int, int]]:
+    """Split bars into musical sections aligned to 2- or 4-bar phrases."""
+    if measures <= 2:
+        return [(0, measures)]
+    if measures < 8:
+        best_split = -1
+        best_dist = 0.0
+        for split in range(2, measures - 1):
+            dist = float(
+                np.linalg.norm(
+                    features[:split].mean(axis=0) - features[split:].mean(axis=0)
+                )
+            )
+            if dist > best_dist:
+                best_dist = dist
+                best_split = split
+        if best_split != -1 and best_dist >= 0.7:
+            return [(0, best_split), (best_split, measures)]
+        return [(0, measures)]
+
+    # Start from 4-bar musical phrases (merging a 1-2 bar tail into the last phrase).
+    boundaries = list(range(0, measures, 4))
+    if measures - boundaries[-1] <= 2 and len(boundaries) > 1:
+        boundaries.pop()
+    boundaries.append(measures)
+
+    sections: list[tuple[int, int]] = []
+    for start, end in itertools.pairwise(boundaries):
+        length = end - start
+        if length == 4:
+            dist = float(
+                np.linalg.norm(
+                    features[start : start + 2].mean(axis=0)
+                    - features[start + 2 : end].mean(axis=0)
+                )
+            )
+            if dist >= 1.05:
+                sections.append((start, start + 2))
+                sections.append((start + 2, end))
+                continue
+        sections.append((start, end))
+    return sections
+
+
+def _choose_section_rhythm(
+    *,
+    pressure: str,
+    silent: bool,
+    const: float,
+    onset_per_beat: float,
+    q_score: float,
+    e_score: float,
+    t12_score: float,
+    s16_score: float,
+    s24_score: float,
+    rapid_ratio: float,
+    is_peak_section: bool,
+) -> str:
+    if silent:
+        return "sparse"
+
+    triplet_energy = 0.65 * t12_score + 0.35 * s24_score
+    base_floor = max(q_score * 0.24, 1e-4)
+
+    # Very sparse / quiet intro or outro: quarter-note spacing.
+    if (
+        pressure == "low"
+        and onset_per_beat < 0.75
+        and e_score < q_score * 0.45
+        and s16_score < q_score * 0.35
+        and triplet_energy < q_score * 0.35
+        and const <= 6.5
+    ):
+        return "sparse"
+
+    # Strong triplet / shuffle / 6-tuplet section.
+    if triplet_energy > s16_score * 1.12 and triplet_energy > base_floor:
+        if (
+            pressure == "high"
+            and (s24_score >= t12_score * 0.48 or rapid_ratio >= 0.16 or const >= 7.8)
+        ) or (s24_score >= t12_score * 0.85 and const >= 6.8):
+            return "stream24"
+        return "triplet"
+
+    # Mixed duple + triplet section (16th + 12th/24th coexisting): unlock full 48th grid.
+    if (
+        s16_score > base_floor
+        and triplet_energy > base_floor
+        and 0.80 <= triplet_energy / max(s16_score, 1e-6) <= 1.25
+        and pressure in ("mid", "high")
+        and const >= 6.0
+    ):
+        return "mixed48"
+
+    # Intense / climax section: allow 24th streams or 48th mixed bursts beyond 16th.
+    if pressure == "high":
+        if s24_score > s16_score * 0.90 or triplet_energy > s16_score * 0.95:
+            return "stream24"
+        if rapid_ratio >= 0.20:
+            return "mixed48" if const >= 7.5 else "stream24"
+        if is_peak_section and const >= 8.2:
+            return "mixed48"
+        if is_peak_section and const >= 7.0:
+            return "stream24"
+        return "straight"
+
+    # Calm / gentle low-energy section: eighth-note groove.
+    if pressure == "low":
+        if s16_score < max(e_score, q_score) * 0.58 or const <= 5.5:
+            return "eighth"
+        return "straight"
+
+    # Mid-energy section with rapid rolls or high chart constant.
+    if const <= 3.5:
+        return "eighth"
+    if rapid_ratio >= 0.32 and const >= 8.5:
+        return "mixed48"
+    return "straight"
+
+
+def _analyze_sections_and_rhythms(
     rms: np.ndarray,
     onset_env: np.ndarray,
     centroid: np.ndarray,
@@ -358,12 +483,18 @@ def _analyze_sections_and_style(
     t0: float,
     beats: int,
     bpm: float,
-) -> tuple[tuple[str, ...], str]:
+    difficulty_constant: float | None,
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[int, ...], tuple[str, ...]]:
     measures = (beats + BEATS_PER_MEASURE - 1) // BEATS_PER_MEASURE
     beat_sec = 60.0 / bpm
     peak_rms = float(rms.max(initial=0.0))
     if peak_rms < 1e-5:
-        return ("low",) * measures, "complex"
+        return (
+            ("low",) * measures,
+            ("complex",) * measures,
+            (8,) * measures,
+            ("eighth",) * measures,
+        )
 
     fps = (
         1.0 / (times[1] - times[0]) if len(times) > 1 else (ANALYSIS_SAMPLE_RATE / _HOP)
@@ -371,7 +502,6 @@ def _analyze_sections_and_style(
     onset_p75 = float(np.percentile(onset_env, 75))
     peak_threshold = max(onset_p75 * 1.15, float(onset_env.mean()) * 1.3, 1e-4)
 
-    # Find local onset peaks across the whole track.
     is_peak = np.zeros(len(onset_env), dtype=bool)
     if len(onset_env) >= 3:
         is_peak[1:-1] = (
@@ -379,11 +509,20 @@ def _analyze_sections_and_style(
             & (onset_env[1:-1] >= onset_env[2:])
             & (onset_env[1:-1] >= peak_threshold)
         )
+    smooth_onset = np.convolve(onset_env, np.array([0.2, 0.6, 0.2]), mode="same")
 
     bar_rms = np.zeros(measures, dtype=np.float64)
     bar_flux = np.zeros(measures, dtype=np.float64)
     bar_peak_rate = np.zeros(measures, dtype=np.float64)
     bar_hf = np.zeros(measures, dtype=np.float64)
+    bar_centroid_cv = np.zeros(measures, dtype=np.float64)
+    bar_offbeat = np.zeros(measures, dtype=np.float64)
+    bar_q = np.zeros(measures, dtype=np.float64)
+    bar_e = np.zeros(measures, dtype=np.float64)
+    bar_t12 = np.zeros(measures, dtype=np.float64)
+    bar_s16 = np.zeros(measures, dtype=np.float64)
+    bar_s24 = np.zeros(measures, dtype=np.float64)
+    bar_rapid = np.zeros(measures, dtype=np.float64)
     silent = np.zeros(measures, dtype=bool)
 
     silence_floor = max(0.004, peak_rms * 0.05)
@@ -401,26 +540,56 @@ def _analyze_sections_and_style(
         bar_flux[bar] = float(onset_env[lo:hi].mean())
         bar_hf[bar] = float(hf_ratio[lo:hi].mean())
         seg_duration = max(0.1, (hi - lo) / fps)
-        bar_peak_rate[bar] = float(is_peak[lo:hi].sum()) / seg_duration
+        seg_peaks = times[lo:hi][is_peak[lo:hi]]
+        bar_peak_rate[bar] = len(seg_peaks) / seg_duration
+        if len(seg_peaks) >= 2:
+            gaps = np.diff(seg_peaks)
+            # Faster than a straight 16th note (0.25 beat) indicates 24th/48th bursts.
+            bar_rapid[bar] = float((gaps < 0.21 * beat_sec).mean())
+        bar_offbeat[bar] = _offbeat_ratio_slice(seg_peaks, t0, bpm)
+        seg_cent = centroid[lo:hi]
+        bar_centroid_cv[bar] = (
+            float(seg_cent.std()) / (float(seg_cent.mean()) + 1.0)
+            if len(seg_cent) > 1
+            else 0.4
+        )
+        bar_q[bar] = _sample_grid_energy(
+            smooth_onset, fps, start_t, bar_beats, beat_sec, (0.0,)
+        )
+        bar_e[bar] = _sample_grid_energy(
+            smooth_onset, fps, start_t, bar_beats, beat_sec, (0.5,)
+        )
+        bar_t12[bar] = _sample_grid_energy(
+            smooth_onset, fps, start_t, bar_beats, beat_sec, (1.0 / 3.0, 2.0 / 3.0)
+        )
+        bar_s16[bar] = _sample_grid_energy(
+            smooth_onset, fps, start_t, bar_beats, beat_sec, (0.25, 0.75)
+        )
+        bar_s24[bar] = _sample_grid_energy(
+            smooth_onset, fps, start_t, bar_beats, beat_sec, (1.0 / 6.0, 5.0 / 6.0)
+        )
         if seg_rms < silence_floor:
             silent[bar] = True
 
     active_bars = ~silent
     if not active_bars.any():
-        return ("low",) * measures, "complex"
+        return (
+            ("low",) * measures,
+            ("complex",) * measures,
+            (8,) * measures,
+            ("eighth",) * measures,
+        )
 
     p90_rms = float(np.percentile(bar_rms[active_bars], 90))
     p90_flux = float(np.percentile(bar_flux[active_bars], 90))
     norm_rms = np.clip(bar_rms / max(p90_rms, 1e-6), 0.0, 1.3)
     norm_flux = np.clip(bar_flux / max(p90_flux, 1e-6), 0.0, 1.3)
-    # Compare detected onset rate against eighth-note rate (2 onsets per beat).
     eighth_rate = max(2.0, bpm / 30.0)
     onset_factor = np.clip(bar_peak_rate / eighth_rate, 0.0, 1.4)
 
     activity = 0.45 * norm_rms + 0.30 * norm_flux + 0.25 * onset_factor
     activity[silent] = 0.0
 
-    # Gently smooth across adjacent bars so sections feel musical rather than jittery.
     if measures >= 4:
         smoothed = np.convolve(activity, np.array([0.2, 0.6, 0.2]), mode="same")
         smoothed[0] = 0.75 * activity[0] + 0.25 * activity[1]
@@ -429,7 +598,21 @@ def _analyze_sections_and_style(
     else:
         smoothed = activity
 
-    # Global genre/intensity profile determines baseline energy level.
+    # Segment bars using energy, flux, brightness, triplet ratio, and onset density.
+    triplet_pref = (0.65 * bar_t12 + 0.35 * bar_s24) / (bar_s16 + 1e-4)
+    triplet_feat = np.clip(np.log2(np.clip(triplet_pref, 0.25, 4.0)), -1.5, 1.5)
+    seg_features = np.column_stack(
+        (
+            norm_rms,
+            norm_flux,
+            np.clip(bar_hf * 4.0, 0.0, 1.5),
+            triplet_feat,
+            onset_factor,
+        )
+    )
+    sections = _segment_bars(measures, seg_features)
+
+    # Determine pressure thresholds from track-wide dynamics and genre intensity.
     active_frame_mask = rms >= silence_floor
     mean_hf = (
         float(hf_ratio[active_frame_mask].mean()) if active_frame_mask.any() else 0.0
@@ -438,7 +621,6 @@ def _analyze_sections_and_style(
     global_intensity = 0.55 * min(1.3, mean_rate_per_beat / 1.4) + 0.45 * min(
         1.3, mean_hf / 0.22
     )
-
     active_scores = smoothed[active_bars]
     dynamic_span = (
         float(np.percentile(active_scores, 85) - np.percentile(active_scores, 15))
@@ -446,64 +628,122 @@ def _analyze_sections_and_style(
         else 0.0
     )
 
-    pressures: list[str] = []
     if measures >= 2 and dynamic_span >= 0.16:
-        # Distinct musical sections: combine relative dynamics with global intensity bias.
         p33 = float(np.percentile(active_scores, 33))
         p68 = float(np.percentile(active_scores, 68))
-        # Shift thresholds slightly by overall genre intensity (calm tracks stay lighter,
-        # intense tracks push choruses to high).
         bias = (0.62 - global_intensity) * 0.14
         low_cut = max(0.18, p33 + bias)
         high_cut = max(low_cut + 0.12, p68 + bias)
-        for bar in range(measures):
-            if silent[bar] or smoothed[bar] < low_cut:
-                pressures.append("low")
-            elif smoothed[bar] >= high_cut and bar_rms[bar] >= p90_rms * 0.55:
-                pressures.append("high")
-            else:
-                pressures.append("mid")
+        dynamic_sections = True
     else:
-        # Uniform clip (e.g. steady voice note or constant loop): pick by genre intensity.
-        if global_intensity < 0.42:
-            level = "low"
-        elif global_intensity >= 0.78:
-            level = "high"
-        else:
-            level = "mid"
-        pressures = ["low" if silent[bar] else level for bar in range(measures)]
+        low_cut = high_cut = 0.0
+        dynamic_sections = False
 
-    # Genre-driven style selection:
-    # High spectral variety / melodic/vocal variation -> complex;
-    # Steady driving low-end rhythm -> stamina.
-    if active_frame_mask.any():
-        active_centroid = centroid[active_frame_mask]
-        centroid_cv = float(active_centroid.std()) / (
-            float(active_centroid.mean()) + 1.0
+    # Identify peak energy section(s) for climax rhythm treatment.
+    section_means = [float(smoothed[s:e].mean()) for s, e in sections]
+    max_section_energy = max(section_means) if section_means else 0.0
+    const = float(difficulty_constant) if difficulty_constant is not None else 7.5
+
+    bar_pressures = ["mid"] * measures
+    bar_styles = ["complex"] * measures
+    bar_roles = ["straight"] * measures
+    bar_subdivisions = [16] * measures
+
+    for (start, end), sec_energy in zip(sections, section_means):
+        sec_silent = bool(silent[start:end].all())
+        sec_rms = float(bar_rms[start:end].mean())
+        sec_hf = float(bar_hf[start:end].mean())
+        sec_cv = float(bar_centroid_cv[start:end].mean())
+        sec_offbeat = float(bar_offbeat[start:end].mean())
+        sec_onset_per_beat = float(bar_peak_rate[start:end].mean()) / max(
+            1.0, bpm / 60.0
         )
-    else:
-        centroid_cv = 0.5
-    offbeat_ratio = _offbeat_ratio(is_peak, times, t0, bpm)
-    style = (
-        "stamina"
-        if (centroid_cv < 0.34 and offbeat_ratio < 0.36 and mean_hf < 0.18)
-        else "complex"
+
+        if sec_silent:
+            sec_pressure = "low"
+        elif dynamic_sections:
+            if sec_energy < low_cut:
+                sec_pressure = "low"
+            elif sec_energy >= high_cut and sec_rms >= p90_rms * 0.52:
+                sec_pressure = "high"
+            else:
+                sec_pressure = "mid"
+        else:
+            if global_intensity < 0.42:
+                sec_pressure = "low"
+            elif global_intensity >= 0.78:
+                sec_pressure = "high"
+            else:
+                sec_pressure = "mid"
+
+        sec_style = (
+            "stamina"
+            if (sec_cv < 0.34 and sec_offbeat < 0.36 and sec_hf < 0.18)
+            else "complex"
+        )
+        is_peak_section = (
+            len(sections) >= 2
+            and not sec_silent
+            and sec_energy >= max_section_energy * 0.92
+            and dynamic_span >= 0.16
+        )
+        sec_role = _choose_section_rhythm(
+            pressure=sec_pressure,
+            silent=sec_silent,
+            const=const,
+            onset_per_beat=sec_onset_per_beat,
+            q_score=float(bar_q[start:end].mean()),
+            e_score=float(bar_e[start:end].mean()),
+            t12_score=float(bar_t12[start:end].mean()),
+            s16_score=float(bar_s16[start:end].mean()),
+            s24_score=float(bar_s24[start:end].mean()),
+            rapid_ratio=float(bar_rapid[start:end].mean()),
+            is_peak_section=is_peak_section,
+        )
+        sec_subdiv = ROLE_TO_SUBDIVISION[sec_role]
+
+        for bar in range(start, end):
+            if silent[bar]:
+                bar_pressures[bar] = "low"
+                bar_styles[bar] = sec_style
+                bar_roles[bar] = "sparse"
+                bar_subdivisions[bar] = 4
+            else:
+                bar_pressures[bar] = sec_pressure
+                bar_styles[bar] = sec_style
+                bar_roles[bar] = sec_role
+                bar_subdivisions[bar] = sec_subdiv
+
+    # Upgrade transition fill-in bar right before entering a high-energy climax section.
+    if const >= 6.5 and measures >= 4:
+        for idx in range(len(sections) - 1):
+            cur_start, cur_end = sections[idx]
+            next_start, _ = sections[idx + 1]
+            fill_bar = cur_end - 1
+            if (
+                not silent[fill_bar]
+                and bar_pressures[fill_bar] in ("low", "mid")
+                and bar_pressures[next_start] == "high"
+                and (
+                    bar_flux[fill_bar]
+                    >= float(bar_flux[cur_start:cur_end].mean()) * 0.95
+                    or bar_rms[fill_bar]
+                    >= float(bar_rms[cur_start:cur_end].mean()) * 0.95
+                )
+            ):
+                if bar_roles[next_start] in ("triplet", "stream24"):
+                    bar_roles[fill_bar] = "stream24"
+                    bar_subdivisions[fill_bar] = 24
+                else:
+                    bar_roles[fill_bar] = "mixed48"
+                    bar_subdivisions[fill_bar] = 48
+
+    return (
+        tuple(bar_pressures),
+        tuple(bar_styles),
+        tuple(bar_subdivisions),
+        tuple(bar_roles),
     )
-    return tuple(pressures), style
-
-
-def _offbeat_ratio(
-    is_peak: np.ndarray, times: np.ndarray, t0: float, bpm: float
-) -> float:
-    peak_times = times[is_peak]
-    peak_times = peak_times[peak_times >= t0]
-    if len(peak_times) < 4:
-        return 0.5
-    beat_sec = 60.0 / bpm
-    phases = ((peak_times - t0) / beat_sec) % 1.0
-    # Distance from straight quarter/eighth grid (0.0 or 0.5).
-    dist = np.minimum(np.minimum(phases, 1.0 - phases), np.abs(phases - 0.5))
-    return float((dist > 0.14).mean())
 
 
 def analyze_pcm(
@@ -514,6 +754,8 @@ def analyze_pcm(
     default_bpm: float = 160.0,
     difficulty_constant: float | None = None,
     max_beats: int = MAX_AUDIO_BEATS,
+    fixed_beats: int | None = None,
+    fixed_offset: float | None = None,
     truncated: bool = False,
 ) -> AudioAnalysis:
     if sample_rate <= 0 or len(pcm) < max(1, int(sample_rate * 0.1)):
@@ -530,15 +772,32 @@ def analyze_pcm(
         resolved_bpm = float(bpm)
         bpm_detected = False
 
-    offset, beats, t0, _ = _estimate_offset_and_beats(
+    est_offset, est_beats, est_t0, _ = _estimate_offset_and_beats(
         duration, rms, onset_env, times, resolved_bpm, max_beats
     )
-    bar_pressures, style = _analyze_sections_and_style(
-        rms, onset_env, centroid, hf_ratio, times, t0, beats, resolved_bpm
+    if fixed_offset is not None:
+        offset = float(fixed_offset)
+        t0 = max(0.0, -offset)
+    else:
+        offset = est_offset
+        t0 = est_t0
+    beats = fixed_beats if fixed_beats is not None else est_beats
+
+    bar_pressures, bar_styles, bar_subdivisions, bar_roles = (
+        _analyze_sections_and_rhythms(
+            rms,
+            onset_env,
+            centroid,
+            hf_ratio,
+            times,
+            t0,
+            beats,
+            resolved_bpm,
+            difficulty_constant,
+        )
     )
-    subdivision = _detect_subdivision(
-        onset_env, times, t0, beats, resolved_bpm, difficulty_constant
-    )
+    dominant_style = Counter(bar_styles).most_common(1)[0][0]
+    dominant_subdiv = str(Counter(bar_subdivisions).most_common(1)[0][0])
     return AudioAnalysis(
         duration=duration,
         bpm=resolved_bpm,
@@ -546,8 +805,11 @@ def analyze_pcm(
         offset=offset,
         beats=beats,
         bar_pressures=bar_pressures,
-        style=style,
-        subdivision=subdivision,
+        bar_styles=bar_styles,
+        bar_subdivisions=bar_subdivisions,
+        bar_rhythm_roles=bar_roles,
+        style=dominant_style,
+        subdivision=dominant_subdiv,
         truncated=truncated,
     )
 
@@ -560,6 +822,8 @@ def analyze_audio(
     difficulty_constant: float | None = None,
     max_seconds: float = MAX_AUDIO_SECONDS,
     max_beats: int = MAX_AUDIO_BEATS,
+    fixed_beats: int | None = None,
+    fixed_offset: float | None = None,
     encoder: str | None = None,
 ) -> AudioAnalysis:
     pcm, truncated = decode_mono_pcm(
@@ -575,5 +839,7 @@ def analyze_audio(
         default_bpm=default_bpm,
         difficulty_constant=difficulty_constant,
         max_beats=max_beats,
+        fixed_beats=fixed_beats,
+        fixed_offset=fixed_offset,
         truncated=truncated,
     )

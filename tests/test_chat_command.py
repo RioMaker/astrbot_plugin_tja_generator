@@ -548,6 +548,8 @@ class TjaCommandIntegrationTests(unittest.TestCase):
     def test_cmd_tja_with_quoted_audio_auto_extends_and_applies_rating_and_sections(
         self,
     ):
+        # Even if user config previously fixed subdivision to 16, quoted audio breaks past 16th per section.
+        self.config["model"]["subdivision"] = "16"
         wav_path = _write_test_wav(
             self.data_dir / "long_clip.wav", duration=14.0, bpm=180.0
         )
@@ -568,7 +570,9 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         def spy_generate(chart, options):
             captured["chart"] = chart
             captured["options"] = options
-            return orig_generate(chart, options)
+            res = orig_generate(chart, options)
+            captured["bars"] = res["bars"]
+            return res
 
         async def run():
             yielded = []
@@ -596,6 +600,10 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         self.assertIsNotNone(options.bar_pressures)
         self.assertEqual(len(options.bar_pressures), chart.measures)
         self.assertGreater(len(set(options.bar_pressures)), 1)
+        self.assertIsNotNone(options.bar_subdivisions)
+        self.assertGreater(max(options.bar_subdivisions), 16)
+        self.assertGreater(len(set(options.bar_rhythm_roles)), 1)
+        self.assertTrue(any(len(bar) > 16 for bar in captured["bars"]))
 
     @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")
     def test_cmd_tja_falls_back_to_base64_video_when_filesystem_send_fails(self):

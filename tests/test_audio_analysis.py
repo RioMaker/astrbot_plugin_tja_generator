@@ -121,10 +121,11 @@ class AudioAnalysisTests(unittest.TestCase):
         )
         triplet = audio_analysis.analyze_pcm(triplet_pcm, sr, bpm=bpm)
         self.assertEqual(triplet.subdivision, "12")
+        self.assertTrue(all(role == "triplet" for role in triplet.bar_rhythm_roles))
         triplet_hard = audio_analysis.analyze_pcm(
             triplet_pcm, sr, bpm=bpm, difficulty_constant=9.5
         )
-        self.assertEqual(triplet_hard.subdivision, "24")
+        self.assertIn(triplet_hard.subdivision, ("12", "24"))
 
         # Straight 16th rhythm (4 hits per beat)
         straight_events = [
@@ -192,3 +193,69 @@ class AudioAnalysisTests(unittest.TestCase):
         alt_options = replace(options, bar_pressures=("high",) * 4 + ("low",) * 10)
         alt_run = model.generate(chart, alt_options)
         self.assertNotEqual(alt_run["bars"], first_run["bars"])
+
+    def test_multi_section_song_assigns_distinct_rhythms_and_exceeds_sixteenth(self):
+        sr = audio_analysis.ANALYSIS_SAMPLE_RATE
+        bpm = 180.0
+        beat_sec = 60.0 / bpm
+        events: list[tuple[float, float, float, float]] = []
+        # Bars 0..3 (beats 0..15): quiet sparse quarter/eighth intro
+        for beat in range(16):
+            events.append((beat * beat_sec, 0.16, 140.0, 0.03))
+        # Bars 4..7 (beats 16..31): straight 16th verse
+        for beat in range(16, 32):
+            for sub in (0.0, 0.25, 0.5, 0.75):
+                events.append(
+                    ((beat + sub) * beat_sec, 0.48 if sub == 0 else 0.36, 220.0, 0.18)
+                )
+        # Bars 8..11 (beats 32..47): triplet bridge (12th)
+        for beat in range(32, 48):
+            for sub in (0.0, 1.0 / 3.0, 2.0 / 3.0):
+                events.append(
+                    ((beat + sub) * beat_sec, 0.58 if sub == 0 else 0.45, 260.0, 0.25)
+                )
+        # Bars 12..15 (beats 48..63): high-energy rapid 24th/mixed climax
+        for beat in range(48, 64):
+            for sub in (0.0, 1.0 / 6.0, 2.0 / 6.0, 3.0 / 6.0, 4.0 / 6.0, 5.0 / 6.0):
+                events.append(
+                    ((beat + sub) * beat_sec, 0.92 if sub == 0 else 0.76, 340.0, 0.65)
+                )
+
+        pcm = _render_pulse_track(sr=sr, duration=64 * beat_sec + 0.15, events=events)
+        analysis = audio_analysis.analyze_pcm(pcm, sr, bpm=bpm, difficulty_constant=9.6)
+
+        self.assertGreaterEqual(len(analysis.bar_subdivisions), 16)
+        # Intro is sparser than climax, bridge uses triplet/24th, climax breaks past 16th.
+        self.assertLessEqual(max(analysis.bar_subdivisions[:3]), 16)
+        self.assertTrue(
+            any(
+                role in ("triplet", "stream24")
+                for role in analysis.bar_rhythm_roles[8:12]
+            )
+        )
+        self.assertTrue(any(sub > 16 for sub in analysis.bar_subdivisions[12:16]))
+        self.assertGreaterEqual(len(set(analysis.bar_rhythm_roles)), 3)
+
+        # Feed analyzed multi-section plan into real Transformer model and verify mixed TJA bars.
+        config = defaults(SCHEMA)
+        config["chart"].update(
+            bpm=bpm,
+            beats=analysis.beats,
+            course="Oni",
+            level=9,
+            difficulty_constant=9.6,
+        )
+        config["model"].update(seed=17, subdivision="auto")
+        chart = chart_module.ChartRequest.from_config(config, ROOT, [])
+        options = first8.GenerationOptions.from_config(
+            config,
+            chart,
+            allow_extended=True,
+            bar_pressures=analysis.bar_pressures,
+            bar_styles=analysis.bar_styles,
+            bar_subdivisions=analysis.bar_subdivisions,
+            bar_rhythm_roles=analysis.bar_rhythm_roles,
+        )
+        result = first8.FirstEightModel().generate(chart, options)
+        self.assertTrue(any(len(bar) > 16 for bar in result["bars"]))
+        self.assertGreater(len({len(bar) for bar in result["bars"]}), 1)

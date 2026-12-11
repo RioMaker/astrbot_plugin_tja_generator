@@ -307,6 +307,39 @@ class TjaGenerator(Star):
             },
         )
 
+    def _build_page_options(
+        self, config: Mapping, chart: ChartRequest, parameters: Mapping
+    ) -> GenerationOptions:
+        options = GenerationOptions.from_config(config, chart, parameters=parameters)
+        if (
+            options.auto_sections
+            and chart.mode == "audio"
+            and chart.audio_path is not None
+        ):
+            try:
+                analysis = analyze_audio(
+                    chart.audio_path,
+                    bpm=chart.bpm,
+                    difficulty_constant=options.source_constant,
+                    fixed_beats=chart.beats,
+                    fixed_offset=chart.offset,
+                )
+            except AudioAnalysisError:
+                logger.warning(
+                    "参考音频段落分析失败，回退为默认多段落规划", exc_info=True
+                )
+            else:
+                return GenerationOptions.from_config(
+                    config,
+                    chart,
+                    parameters=parameters,
+                    bar_pressures=analysis.bar_pressures,
+                    bar_styles=analysis.bar_styles,
+                    bar_subdivisions=analysis.bar_subdivisions,
+                    bar_rhythm_roles=analysis.bar_rhythm_roles,
+                )
+        return options
+
     async def generate(self):
         try:
             payload = await request.json(default={})
@@ -315,8 +348,8 @@ class TjaGenerator(Star):
             render_video = payload.get("render_video", chart.render_video)
             if not isinstance(render_video, bool):
                 raise ChartConfigError("请选择是否同时导出 MP4。")
-            options = GenerationOptions.from_config(
-                config, chart, parameters=parameters
+            options = await asyncio.to_thread(
+                self._build_page_options, config, chart, parameters
             )
             result = await asyncio.to_thread(self.model.generate, chart, options)
         except ChartConfigError as exc:
@@ -419,7 +452,7 @@ class TjaGenerator(Star):
 
         model_cfg["pressure"] = analysis.bar_pressures[0]
         model_cfg["style"] = analysis.style
-        model_cfg["subdivision"] = analysis.subdivision
+        model_cfg["subdivision"] = "auto"
 
         request_config = {
             **self.config,
@@ -452,6 +485,9 @@ class TjaGenerator(Star):
             chart,
             allow_extended=True,
             bar_pressures=analysis.bar_pressures,
+            bar_styles=analysis.bar_styles,
+            bar_subdivisions=analysis.bar_subdivisions,
+            bar_rhythm_roles=analysis.bar_rhythm_roles,
         )
         return chart, options
 

@@ -27,6 +27,7 @@ class FirstEightTests(unittest.TestCase):
         return first8.GenerationOptions.from_config(self.config, self.chart)
 
     def test_legacy_settings_and_limits(self):
+        self.config["model"]["subdivision"] = "16"
         current = self.options()
         self.config.pop("model")
         self.config.pop("sampling")
@@ -93,6 +94,7 @@ class FirstEightTests(unittest.TestCase):
             offset=-0.125,
             level=7,
         )
+        self.config["model"]["subdivision"] = "16"
         options = replace(self.options(), seed=17, source_constant=9.1)
         first = self.model.generate(self.chart, options)
         self.assertEqual(first, self.model.generate(self.chart, options))
@@ -116,7 +118,7 @@ class FirstEightTests(unittest.TestCase):
     def test_configured_beats_bpm_and_difficulty_drive_generation(self):
         chart_settings = self.config["chart"]
         chart_settings.update(beats=7, bpm=180.25, difficulty_constant=9.1)
-        self.config["model"].update(seed=17, source_constant=3.0)
+        self.config["model"].update(seed=17, source_constant=3.0, subdivision="16")
 
         def generate():
             chart = chart_module.ChartRequest.from_config(
@@ -172,6 +174,7 @@ class FirstEightTests(unittest.TestCase):
             )
 
     def test_sparse_grid_still_contains_notes_at_supported_bpm_boundaries(self):
+        self.config["model"]["subdivision"] = "16"
         for bpm, subdivision, beats in ((120, 4, 1), (120, 4, 32), (240, 48, 32)):
             with self.subTest(bpm=bpm, subdivision=subdivision, beats=beats):
                 chart = replace(self.chart, bpm=bpm, beats=beats)
@@ -185,3 +188,23 @@ class FirstEightTests(unittest.TestCase):
                 for bar in bars:
                     self.assertRegex(bar, r"^[0-4]+$")
                 self.assertGreater(result["hits"], 0)
+
+    def test_auto_sections_mix_rhythms_beyond_sixteenth(self):
+        self.config["chart"].update(bpm=180.0, beats=32, difficulty_constant=9.5)
+        self.config["model"].update(
+            pressure="high", style="complex", subdivision="auto", seed=17
+        )
+        chart = chart_module.ChartRequest.from_config(
+            self.config, ROOT, SCHEMA["audio_files"]["file_types"]
+        )
+        options = first8.GenerationOptions.from_config(self.config, chart)
+        self.assertTrue(options.auto_sections)
+        self.assertIsNotNone(options.bar_subdivisions)
+        self.assertGreater(max(options.bar_subdivisions), 16)
+        self.assertGreater(len(set(options.bar_rhythm_roles)), 1)
+
+        first = self.model.generate(chart, options)
+        self.assertEqual(first, self.model.generate(chart, options))
+        self.assertEqual(len(first["bars"]), 8)
+        self.assertTrue(any(len(bar) > 16 for bar in first["bars"]))
+        self.assertGreater(len({len(bar) for bar in first["bars"]}), 1)
