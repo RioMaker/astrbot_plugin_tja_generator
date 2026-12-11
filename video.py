@@ -6,7 +6,7 @@ from bisect import bisect_right
 from math import ceil, cos, pi, sin
 from pathlib import Path
 from shutil import which
-from tempfile import TemporaryDirectory, TemporaryFile
+from tempfile import TemporaryDirectory
 from threading import Lock
 from typing import TYPE_CHECKING, BinaryIO
 
@@ -20,8 +20,20 @@ HEIGHT = 540
 FPS = 30
 LEAD_IN = 1.5
 TAIL = 0.5
-MAX_VIDEO_BYTES = 4 * 1024 * 1024
-AUDIO_FORMATS = {"ogg": "ogg", "wav": "wav", "mp3": "mp3", "flac": "flac", "m4a": "mov"}
+MAX_VIDEO_BYTES = 24 * 1024 * 1024
+MAX_HIT_SOUND_SECONDS = 2.0
+CUSTOM_HIT_PEAK = 0.92
+AUDIO_FORMATS = {
+    "ogg": "ogg",
+    "wav": "wav",
+    "mp3": "mp3",
+    "flac": "flac",
+    "m4a": "mov",
+    "aac": "aac",
+    "amr": "amr",
+    "opus": "ogg",
+    "webm": "matroska",
+}
 ASSETS = Path(__file__).with_name("assets")
 PLAY_ART = ASSETS / "ourtaiko-play"
 HIT_SOUNDS = ASSETS / "hit-sounds"
@@ -242,29 +254,115 @@ def _write_frames(
         image.convert("RGB").save(stream, format="JPEG", quality=94, subsampling=0)
 
 
+def _load_hit_sample(
+    path: Path,
+    *,
+    is_custom: bool,
+    label: str,
+    encoder: str | None = None,
+):
+    import numpy as np
+
+    max_frames = round(MAX_HIT_SOUND_SECONDS * SAMPLE_RATE)
+    try:
+        with wave.open(str(path), "rb") as recording:
+            if recording.getparams()[:3] == (1, 2, SAMPLE_RATE):
+                frames = recording.readframes(
+                    min(recording.getnframes(), max_frames)
+                    if is_custom
+                    else recording.getnframes()
+                )
+                if not frames:
+                    raise ValueError("Empty hit sample")
+                audio = np.frombuffer(frames, dtype="<i2").astype(np.float32) / 32768
+                if is_custom:
+                    peak = float(np.abs(audio).max(initial=0.0))
+                    if peak <= 1e-6:
+                        raise ValueError("Silent custom hit sample")
+                    audio = audio * (CUSTOM_HIT_PEAK / peak)
+                return audio
+            if not is_custom:
+                raise ValueError("Invalid hit sample format")
+    except (OSError, wave.Error, EOFError, ValueError) as exc:
+        if not is_custom:
+            raise VideoRenderError(
+                "咚咔音效缺失或无法读取，请重新安装完整插件。"
+            ) from exc
+
+    ffmpeg = encoder if encoder is not None else which("ffmpeg")
+    if ffmpeg is None:
+        raise VideoRenderError(f"服务器找不到 FFmpeg，无法解码自定义{label}音效。")
+    command = [
+        ffmpeg,
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-protocol_whitelist",
+        "file",
+        "-i",
+        str(path),
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        str(SAMPLE_RATE),
+        "-f",
+        "f32le",
+        "-t",
+        f"{MAX_HIT_SOUND_SECONDS:.3f}",
+        "pipe:1",
+    ]
+    try:
+        decoded = subprocess.run(
+            command, capture_output=True, check=True, timeout=15
+        ).stdout
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise VideoRenderError(
+            f"无法解码自定义{label}音效，请重新上传有效的音频文件。"
+        ) from exc
+    usable = len(decoded) - (len(decoded) % 4)
+    audio = np.frombuffer(decoded[:usable], dtype="<f4").copy()[:max_frames]
+    peak = float(np.abs(audio).max(initial=0.0))
+    if not len(audio) or peak <= 1e-6:
+        raise VideoRenderError(f"自定义{label}音效为空或静音，请重新上传。")
+    return audio * (CUSTOM_HIT_PEAK / peak)
+
+
 def _write_hit_track(
-    output: Path, chart: ChartRequest, bars: list[str], duration: float
+    output: Path,
+    chart: ChartRequest,
+    bars: list[str],
+    duration: float,
+    *,
+    encoder: str | None = None,
 ) -> None:
     import numpy as np
 
-    samples = {}
-    try:
-        for name in ("don", "ka"):
-            with wave.open(str(HIT_SOUNDS / f"{name}.wav"), "rb") as recording:
-                if recording.getparams()[:3] != (1, 2, SAMPLE_RATE):
-                    raise ValueError("Invalid hit sample format")
-                pcm = recording.readframes(recording.getnframes())
-            if not pcm:
-                raise ValueError("Empty hit sample")
-            samples[name] = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
-    except (OSError, wave.Error, EOFError, ValueError) as exc:
-        raise VideoRenderError("咚咔音效缺失或无法读取，请重新安装完整插件。") from exc
+    don_custom = chart.don_sound_path is not None
+    ka_custom = chart.ka_sound_path is not None
+    samples = {
+        "don": _load_hit_sample(
+            chart.don_sound_path or (HIT_SOUNDS / "don.wav"),
+            is_custom=don_custom,
+            label="咚",
+            encoder=encoder,
+        ),
+        "ka": _load_hit_sample(
+            chart.ka_sound_path or (HIT_SOUNDS / "ka.wav"),
+            is_custom=ka_custom,
+            label="咔",
+            encoder=encoder,
+        ),
+    }
 
     bar_length = 240 / chart.bpm
     track = np.zeros(round(duration * SAMPLE_RATE), dtype=np.float32)
     for position, note in _notes_in_bars(bars, chart.last_measure_beats):
         sound = samples["don" if note in "13" else "ka"]
         start = round((LEAD_IN + position * bar_length) * SAMPLE_RATE)
+        if start >= len(track):
+            continue
         stop = min(start + len(sound), len(track))
         strength = 0.38 if note in "34" else 0.28
         track[start:stop] += strength * sound[: stop - start]
@@ -278,14 +376,13 @@ def _write_hit_track(
         recording.writeframes(np.rint(track * 32767).astype("<i2").tobytes())
 
 
-def _encode(
+def _encode_command(
     encoder: str,
-    frames: BinaryIO,
     hits: Path,
     output: Path,
     chart: ChartRequest,
     duration: float,
-) -> None:
+) -> list[str]:
     command = [
         encoder,
         "-nostdin",
@@ -309,8 +406,10 @@ def _encode(
     audio_start = LEAD_IN + chart.offset
     use_audio = chart.audio_path is not None and audio_start < duration
     if use_audio:
-        extension = Path(chart.audio_name).suffix[1:].lower()
-        command += ["-protocol_whitelist", "file", "-f", AUDIO_FORMATS[extension]]
+        extension = Path(chart.audio_name or chart.audio_path.name).suffix[1:].lower()
+        command += ["-protocol_whitelist", "file"]
+        if extension in AUDIO_FORMATS:
+            command += ["-f", AUDIO_FORMATS[extension]]
         if audio_start < 0:
             command += ["-ss", f"{-audio_start:.6f}"]
         command += ["-i", str(chart.audio_path)]
@@ -348,27 +447,77 @@ def _encode(
         ]
     else:
         command += ["-map", "1:a:0"]
+    comment = (
+        "OurTaikoPlay artwork (GPL-3.0). Source: "
+        "https://github.com/OurTaiko/OurTaikoPlay/blob/"
+        "676f0f76451932cdd5503e340f6b1f7e9138ab13/Documentation/multi-art.swift"
+    )
+    if chart.don_sound_path is None and chart.ka_sound_path is None:
+        comment += (
+            "\nDrum hits: Versilian Community Sample Library (CC0 1.0)."
+            " https://github.com/sgossner/VCSL"
+        )
     command += [
         "-c:a",
         "aac",
         "-b:a",
         "128k",
         "-metadata",
-        (
-            "comment=OurTaikoPlay artwork (GPL-3.0). Source: "
-            "https://github.com/OurTaiko/OurTaikoPlay/blob/"
-            "676f0f76451932cdd5503e340f6b1f7e9138ab13/Documentation/multi-art.swift"
-            "\nDrum hits: Versilian Community Sample Library (CC0 1.0)."
-            " https://github.com/sgossner/VCSL"
-        ),
+        f"comment={comment}",
         "-t",
         f"{duration:.6f}",
         "-movflags",
         "+faststart",
         str(output),
     ]
-    frames.seek(0)
-    subprocess.run(command, stdin=frames, capture_output=True, check=True, timeout=40)
+    return command
+
+
+def _encode(
+    encoder: str,
+    hits: Path,
+    output: Path,
+    chart: ChartRequest,
+    bars: list[str],
+    frame_count: int,
+    duration: float,
+) -> None:
+    command = _encode_command(encoder, hits, output, chart, duration)
+    timeout = max(40, ceil(duration * 3) + 30)
+    process = subprocess.Popen(
+        command,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    assert process.stdin is not None
+    assert process.stderr is not None
+    write_error: BaseException | None = None
+    try:
+        try:
+            _write_frames(process.stdin, chart, bars, frame_count)
+        except BrokenPipeError as exc:
+            write_error = exc
+        finally:
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
+        stderr = process.stderr.read()
+        code = process.wait(timeout=timeout)
+    except BaseException:
+        process.kill()
+        process.wait()
+        raise
+    finally:
+        try:
+            process.stderr.close()
+        except OSError:
+            pass
+    if code != 0:
+        raise subprocess.CalledProcessError(code, command, stderr=stderr)
+    if write_error is not None:
+        raise write_error
 
 
 def render_mp4(chart: ChartRequest, bars: list[str]) -> bytes:
@@ -380,15 +529,11 @@ def render_mp4(chart: ChartRequest, bars: list[str]) -> bytes:
     try:
         frame_count = ceil((LEAD_IN + chart.beats * 60 / chart.bpm + TAIL) * FPS)
         duration = frame_count / FPS
-        with (
-            TemporaryDirectory(prefix="tja-preview-") as directory,
-            TemporaryFile() as frames,
-        ):
+        with TemporaryDirectory(prefix="tja-preview-") as directory:
             output = Path(directory) / "preview.mp4"
             hits = Path(directory) / "hits.wav"
-            _write_hit_track(hits, chart, bars, duration)
-            _write_frames(frames, chart, bars, frame_count)
-            _encode(encoder, frames, hits, output, chart, duration)
+            _write_hit_track(hits, chart, bars, duration, encoder=encoder)
+            _encode(encoder, hits, output, chart, bars, frame_count, duration)
             if not 0 < output.stat().st_size <= MAX_VIDEO_BYTES:
                 raise VideoRenderError("MP4 大小超出预览限制。")
             return output.read_bytes()

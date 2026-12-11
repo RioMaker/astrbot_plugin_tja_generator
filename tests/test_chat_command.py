@@ -1,0 +1,622 @@
+import asyncio
+import base64
+import copy
+import math
+import sys
+import tempfile
+import types
+import unittest
+import wave
+from importlib import import_module
+from pathlib import Path
+from shutil import which
+from unittest.mock import AsyncMock, patch
+
+import numpy as np
+from test_chart import SCHEMA, defaults
+from test_first8 import ROOT
+
+chat_audio = import_module(f"{ROOT.name}.chat_audio")
+
+
+def _write_test_wav(
+    path: Path, *, duration: float = 14.0, bpm: float = 180.0, sr: int = 16000
+) -> Path:
+    beat_sec = 60.0 / bpm
+    n = round(duration * sr)
+    pcm = np.zeros(n, dtype=np.float32)
+    total_beats = int(duration / beat_sec)
+    rng = np.random.default_rng(11)
+    for beat in range(total_beats):
+        # Quiet first half, intense second half so bar pressures vary.
+        amp = 0.14 if beat < total_beats // 2 else 0.85
+        sub_count = 1 if beat < total_beats // 2 else 2
+        for sub in range(sub_count):
+            start = round((0.3 + (beat + sub / sub_count) * beat_sec) * sr)
+            if start >= n:
+                continue
+            length = min(int(sr * 0.05), n - start)
+            t = np.arange(length) / sr
+            sig = np.sin(2 * math.pi * (180 + 140 * (sub_count - 1)) * t)
+            if sub_count == 2:
+                sig = sig + 0.5 * rng.standard_normal(length)
+            pcm[start : start + length] += (amp * sig * np.exp(-t * 45)).astype(
+                np.float32
+            )
+    pcm = np.clip(pcm, -1.0, 1.0)
+    with wave.open(str(path), "wb") as handle:
+        handle.setparams((1, 2, sr, 0, "NONE", "not compressed"))
+        handle.writeframes(np.rint(pcm * 32767).astype("<i2").tobytes())
+    return path
+
+
+class Plain:
+    type = "Plain"
+
+    def __init__(self, text: str):
+        self.text = text
+
+
+class Record:
+    type = "Record"
+
+    def __init__(
+        self,
+        file: str = "",
+        url: str = "",
+        path: str = "",
+        converted: Path | None = None,
+    ):
+        self.file = file
+        self.url = url
+        self.path = path
+        self._converted = converted
+
+    async def convert_to_file_path(self) -> str:
+        if self._converted is None:
+            raise OSError("unavailable")
+        return str(self._converted)
+
+
+class File:
+    type = "File"
+
+    def __init__(
+        self, name: str, file: str = "", url: str = "", resolved: Path | None = None
+    ):
+        self.name = name
+        self.file_ = file
+        self.url = url
+        self._resolved = resolved
+
+    async def get_file(self) -> str:
+        if self._resolved is None:
+            raise OSError("unavailable")
+        return str(self._resolved)
+
+
+class Reply:
+    type = "Reply"
+
+    def __init__(self, id: str = "100", chain=None, sender_nickname: str = ""):
+        self.id = id
+        self.chain = list(chain or [])
+        self.sender_nickname = sender_nickname
+
+
+class Video:
+    type = "Video"
+
+    def __init__(self, file: str, path: str = ""):
+        self.file = file
+        self.path = path
+
+    @classmethod
+    def fromFileSystem(cls, path: str):
+        p = Path(path).resolve()
+        return cls(file=p.as_uri(), path=str(p))
+
+    @classmethod
+    def fromBase64(cls, data: str):
+        return cls(file=f"base64://{data}")
+
+
+_Plain = Plain
+_Record = Record
+_File = File
+_Reply = Reply
+_Video = Video
+
+
+class _MessageChain:
+    def __init__(self, chain=None):
+        self.chain = list(chain or [])
+
+
+class _FakeConfig(dict):
+    def __init__(self, data, schema):
+        super().__init__(data)
+        self.schema = schema
+
+    def save_config(self):
+        pass
+
+
+class _FakeContext:
+    def __init__(self):
+        self.registered_web_apis = []
+
+    def register_web_api(self, route, handler, methods, desc):
+        self.registered_web_apis.append((route, handler, methods, desc))
+
+
+class _FakeEvent:
+    def __init__(
+        self,
+        message_str: str,
+        chain=None,
+        *,
+        group_id: str = "123456",
+        bot=None,
+        raw_message=None,
+        send_side_effect=None,
+    ):
+        self.message_str = message_str
+        self._chain = list(chain or [])
+        self._group_id = group_id
+        self.bot = bot
+        self.message_obj = types.SimpleNamespace(
+            message=self._chain,
+            raw_message=raw_message or {},
+        )
+        self.stopped = False
+        self.sent: list = []
+        self._send_side_effect = send_side_effect
+
+    def get_messages(self):
+        return self._chain
+
+    def get_group_id(self):
+        return self._group_id
+
+    def get_self_id(self):
+        return "999999"
+
+    def stop_event(self):
+        self.stopped = True
+
+    def plain_result(self, text: str):
+        return _MessageChain([_Plain(text)])
+
+    def chain_result(self, items):
+        return _MessageChain(items)
+
+    async def send(self, message):
+        if self._send_side_effect is not None:
+            result = self._send_side_effect(message)
+            if isinstance(result, Exception):
+                raise result
+        self.sent.append(message)
+
+
+def _install_astrbot_stubs(data_dir: Path):
+    """Install minimal astrbot.* stubs for testing main.TjaGenerator without AstrBot installed."""
+    saved = {
+        name: sys.modules.get(name)
+        for name in list(sys.modules)
+        if name == "astrbot" or name.startswith("astrbot.")
+    }
+
+    astrbot_pkg = types.ModuleType("astrbot")
+    api_mod = types.ModuleType("astrbot.api")
+    api_mod.AstrBotConfig = _FakeConfig
+    api_mod.logger = types.SimpleNamespace(
+        info=lambda *a, **k: None,
+        warning=lambda *a, **k: None,
+        exception=lambda *a, **k: None,
+        error=lambda *a, **k: None,
+        debug=lambda *a, **k: None,
+    )
+
+    comp_mod = types.ModuleType("astrbot.api.message_components")
+    comp_mod.Plain = _Plain
+    comp_mod.Record = _Record
+    comp_mod.File = _File
+    comp_mod.Reply = _Reply
+    comp_mod.Video = _Video
+
+    event_mod = types.ModuleType("astrbot.api.event")
+    event_mod.AstrMessageEvent = _FakeEvent
+    event_mod.MessageChain = _MessageChain
+
+    class _Filter:
+        @staticmethod
+        def command(*args, **kwargs):
+            def decorator(fn):
+                return fn
+
+            return decorator
+
+    event_mod.filter = _Filter
+
+    star_mod = types.ModuleType("astrbot.api.star")
+
+    class _Star:
+        def __init__(self, context):
+            self.context = context
+
+    class _StarTools:
+        @staticmethod
+        def get_data_dir(_name):
+            return data_dir
+
+    star_mod.Context = _FakeContext
+    star_mod.Star = _Star
+    star_mod.StarTools = _StarTools
+
+    web_mod = types.ModuleType("astrbot.api.web")
+    web_mod.PluginUploadFile = object
+    web_mod.error_response = lambda msg, status_code=400: {
+        "error": msg,
+        "status": status_code,
+    }
+    web_mod.json_response = lambda data, headers=None: data
+    web_mod.request = types.SimpleNamespace(query={}, method="GET")
+    web_mod.stream_response = lambda *a, **k: None
+
+    sys.modules["astrbot"] = astrbot_pkg
+    sys.modules["astrbot.api"] = api_mod
+    sys.modules["astrbot.api.message_components"] = comp_mod
+    sys.modules["astrbot.api.event"] = event_mod
+    sys.modules["astrbot.api.star"] = star_mod
+    sys.modules["astrbot.api.web"] = web_mod
+    return saved
+
+
+def _restore_astrbot_stubs(saved):
+    for name in list(sys.modules):
+        if (
+            name == "astrbot"
+            or name.startswith("astrbot.")
+            or name == f"{ROOT.name}.main"
+        ):
+            sys.modules.pop(name, None)
+    for name, mod in saved.items():
+        if mod is not None:
+            sys.modules[name] = mod
+
+
+class CommandParserTests(unittest.TestCase):
+    def test_parses_bpm_rating_and_course_variants(self):
+        spec = chat_audio.parse_tja_command("180", has_audio=False)
+        self.assertEqual(
+            (spec.bpm, spec.level, spec.difficulty_constant, spec.course),
+            (180.0, None, None, None),
+        )
+
+        spec = chat_audio.parse_tja_command("【180.5】", has_audio=False)
+        self.assertEqual(spec.bpm, 180.5)
+
+        spec = chat_audio.parse_tja_command("180 8.5", has_audio=False)
+        self.assertEqual(
+            (spec.bpm, spec.level, spec.difficulty_constant), (180.0, 8, 8.5)
+        )
+
+        spec = chat_audio.parse_tja_command("180 10.8 里", has_audio=False)
+        self.assertEqual(
+            (spec.bpm, spec.level, spec.difficulty_constant, spec.course),
+            (180.0, 10, 10.8, "Edit"),
+        )
+
+        spec = chat_audio.parse_tja_command("180 11.1 鬼", has_audio=False)
+        self.assertEqual(
+            (spec.bpm, spec.level, spec.difficulty_constant, spec.course),
+            (180.0, 10, 11.1, "Oni"),
+        )
+
+        spec = chat_audio.parse_tja_command("180 ★7", has_audio=False)
+        self.assertEqual(
+            (spec.bpm, spec.level, spec.difficulty_constant), (180.0, 7, 7.0)
+        )
+
+        spec = chat_audio.parse_tja_command("180 7.9星", has_audio=False)
+        self.assertEqual(
+            (spec.bpm, spec.level, spec.difficulty_constant), (180.0, 7, 7.9)
+        )
+
+        spec = chat_audio.parse_tja_command("180 1", has_audio=False)
+        self.assertEqual(
+            (spec.bpm, spec.level, spec.difficulty_constant), (180.0, 1, 2.0)
+        )
+
+    def test_parses_audio_auto_bpm_and_rejects_invalid_inputs(self):
+        spec = chat_audio.parse_tja_command("", has_audio=True)
+        self.assertIsNone(spec.bpm)
+        self.assertIsNone(spec.level)
+
+        spec = chat_audio.parse_tja_command("8.7 里", has_audio=True)
+        self.assertEqual(
+            (spec.bpm, spec.level, spec.difficulty_constant, spec.course),
+            (None, 8, 8.7, "Edit"),
+        )
+
+        for bad, has_audio in (
+            ("", False),
+            ("119", False),
+            ("241", False),
+            ("180 12", False),
+            ("180 0.5", False),
+            ("180 未知词", False),
+        ):
+            with (
+                self.subTest(bad=bad, has_audio=has_audio),
+                self.assertRaises(chat_audio.CommandUsageError),
+            ):
+                chat_audio.parse_tja_command(bad, has_audio=has_audio)
+
+    def test_extract_command_args(self):
+        self.assertEqual(chat_audio.extract_command_args("/tja 180 8.5"), "180 8.5")
+        self.assertEqual(chat_audio.extract_command_args("/TJA 180"), "180")
+        self.assertEqual(chat_audio.extract_command_args("／tja"), "")
+
+
+class ChatAudioExtractionTests(unittest.TestCase):
+    def test_extracts_quoted_record_via_component_converter(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            src = _write_test_wav(root / "voice.wav", duration=2.0)
+            work = root / "work"
+            work.mkdir()
+            event = _FakeEvent(
+                "/tja 180",
+                chain=[
+                    _Reply(
+                        id="10",
+                        chain=[_Record(file="abc.amr", converted=src)],
+                        sender_nickname="咚酱",
+                    )
+                ],
+            )
+            extracted = asyncio.run(chat_audio.extract_chat_audio(event, work))
+            self.assertIsNotNone(extracted)
+            assert extracted is not None
+            self.assertEqual(extracted.source_kind, "record")
+            self.assertEqual(extracted.title_hint, "咚酱的语音")
+            self.assertTrue(extracted.path.is_file())
+
+    def test_extracts_quoted_record_via_remote_napcat_get_msg_and_get_record_base64(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            src = _write_test_wav(root / "voice.wav", duration=2.0)
+            b64 = base64.b64encode(src.read_bytes()).decode("ascii")
+            work = root / "work"
+            work.mkdir()
+
+            async def call_action(action, **params):
+                if action == "get_msg":
+                    return {
+                        "sender": {"card": "鼓手小明"},
+                        "message": [
+                            {
+                                "type": "record",
+                                "data": {
+                                    "file": "opaque_voice.amr",
+                                    "file_id": "fid_1",
+                                },
+                            }
+                        ],
+                    }
+                if action == "get_record" and params.get("out_format") == "wav":
+                    return {"base64": f"base64://{b64}"}
+                return None
+
+            bot = types.SimpleNamespace(call_action=AsyncMock(side_effect=call_action))
+            event = _FakeEvent("/tja 180", chain=[_Reply(id="2026", chain=[])], bot=bot)
+            extracted = asyncio.run(chat_audio.extract_chat_audio(event, work))
+            self.assertIsNotNone(extracted)
+            assert extracted is not None
+            self.assertEqual(extracted.source_kind, "record")
+            self.assertEqual(extracted.title_hint, "鼓手小明的语音")
+            self.assertTrue(extracted.path.is_file())
+
+    def test_extracts_quoted_group_audio_file_and_rejects_non_audio_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            src = _write_test_wav(root / "夏祭.wav", duration=2.0)
+            b64 = base64.b64encode(src.read_bytes()).decode("ascii")
+            work = root / "work"
+            work.mkdir()
+
+            async def call_action(action, **params):
+                if action == "get_msg":
+                    return {
+                        "message": [
+                            {
+                                "type": "file",
+                                "data": {
+                                    "name": "夏祭.wav",
+                                    "file_id": "f_song",
+                                    "busid": 102,
+                                },
+                            }
+                        ],
+                    }
+                if action == "get_file" and params.get("file_id") == "f_song":
+                    return {"base64": b64}
+                return None
+
+            bot = types.SimpleNamespace(call_action=AsyncMock(side_effect=call_action))
+            event = _FakeEvent("/tja 180", chain=[_Reply(id="88", chain=[])], bot=bot)
+            extracted = asyncio.run(chat_audio.extract_chat_audio(event, work))
+            self.assertIsNotNone(extracted)
+            assert extracted is not None
+            self.assertEqual(extracted.source_kind, "file")
+            self.assertEqual(extracted.title_hint, "夏祭")
+            self.assertEqual(extracted.name, "夏祭.wav")
+
+            non_audio_event = _FakeEvent(
+                "/tja 180",
+                chain=[_Reply(id="89", chain=[_File(name="notes.txt")])],
+            )
+            with self.assertRaisesRegex(
+                chat_audio.ChatAudioError, "不是支持的音频格式"
+            ):
+                asyncio.run(chat_audio.extract_chat_audio(non_audio_event, work))
+
+    def test_quoted_plain_text_returns_none_and_silk_falls_back_to_get_record(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            work = root / "work"
+            work.mkdir()
+            text_reply = _FakeEvent(
+                "/tja 180", chain=[_Reply(id="1", chain=[_Plain("来一首")])]
+            )
+            self.assertIsNone(
+                asyncio.run(chat_audio.extract_chat_audio(text_reply, work))
+            )
+
+            # SILK payload that needs NapCat get_record transcoding fallback when ensure_wav is absent
+            silk_file = root / "raw.amr"
+            silk_file.write_bytes(b"\x02#!SILK_V3fake_payload_bytes")
+            wav_src = _write_test_wav(root / "transcoded.wav", duration=2.0)
+            wav_b64 = base64.b64encode(wav_src.read_bytes()).decode("ascii")
+
+            async def call_action(action, **params):
+                if action == "get_record" and params.get("out_format") == "wav":
+                    return {"base64": wav_b64}
+                return None
+
+            bot = types.SimpleNamespace(call_action=AsyncMock(side_effect=call_action))
+            silk_event = _FakeEvent(
+                "/tja 180",
+                chain=[
+                    _Reply(
+                        id="2",
+                        chain=[_Record(file="voice123.amr", converted=silk_file)],
+                    )
+                ],
+                bot=bot,
+            )
+            extracted = asyncio.run(chat_audio.extract_chat_audio(silk_event, work))
+            self.assertIsNotNone(extracted)
+            assert extracted is not None
+            self.assertTrue(extracted.path.name.endswith(".wav"))
+
+
+class TjaCommandIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.data_dir = Path(self.temp.name)
+        saved = _install_astrbot_stubs(self.data_dir)
+        self.addCleanup(_restore_astrbot_stubs, saved)
+        self.main_mod = import_module(f"{ROOT.name}.main")
+        self.context = _FakeContext()
+        cfg = copy.deepcopy(defaults(SCHEMA))
+        cfg["chart"]["beats"] = 16
+        cfg["chart"]["level"] = 7
+        cfg["model"]["seed"] = 17
+        self.config = _FakeConfig(cfg, SCHEMA)
+        self.plugin = self.main_mod.TjaGenerator(self.context, self.config)
+
+    @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")
+    def test_cmd_tja_without_audio_uses_config_defaults_and_sends_only_mp4(self):
+        event = _FakeEvent("/tja 180")
+
+        async def run():
+            yielded = []
+            async for item in self.plugin.cmd_tja(event):
+                yielded.append(item)
+            return yielded
+
+        yielded = asyncio.run(run())
+        self.assertTrue(event.stopped)
+        self.assertEqual(yielded, [])
+        self.assertEqual(len(event.sent), 1)
+        self.assertEqual(len(event.sent[0].chain), 1)
+        video_seg = event.sent[0].chain[0]
+        self.assertIsInstance(video_seg, _Video)
+        mp4_path = Path(video_seg.path)
+        self.assertTrue(mp4_path.is_file())
+        data = mp4_path.read_bytes()
+        self.assertEqual(data[4:8], b"ftyp")
+        self.assertIn(b"avc1", data)
+
+    @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")
+    def test_cmd_tja_with_quoted_audio_auto_extends_and_applies_rating_and_sections(
+        self,
+    ):
+        wav_path = _write_test_wav(
+            self.data_dir / "long_clip.wav", duration=14.0, bpm=180.0
+        )
+        event = _FakeEvent(
+            "/tja 180 9.6 里",
+            chain=[
+                _Reply(
+                    id="500",
+                    chain=[_Record(file="clip.wav", converted=wav_path)],
+                    sender_nickname="阿咚",
+                )
+            ],
+        )
+
+        captured = {}
+        orig_generate = self.plugin.model.generate
+
+        def spy_generate(chart, options):
+            captured["chart"] = chart
+            captured["options"] = options
+            return orig_generate(chart, options)
+
+        async def run():
+            yielded = []
+            with patch.object(self.plugin.model, "generate", side_effect=spy_generate):
+                async for item in self.plugin.cmd_tja(event):
+                    yielded.append(item)
+            return yielded
+
+        yielded = asyncio.run(run())
+        self.assertEqual(yielded, [])
+        self.assertEqual(len(event.sent), 1)
+        self.assertEqual(len(event.sent[0].chain), 1)
+        self.assertIsInstance(event.sent[0].chain[0], _Video)
+
+        chart = captured["chart"]
+        options = captured["options"]
+        self.assertEqual(chart.mode, "audio")
+        self.assertEqual(chart.bpm, 180.0)
+        self.assertEqual(chart.course, "Edit")
+        self.assertEqual(chart.level, 9)
+        self.assertEqual(options.source_constant, 9.6)
+        self.assertEqual(chart.title, "阿咚的语音")
+        self.assertGreater(chart.beats, 32)
+        self.assertTrue(options.allow_extended)
+        self.assertIsNotNone(options.bar_pressures)
+        self.assertEqual(len(options.bar_pressures), chart.measures)
+        self.assertGreater(len(set(options.bar_pressures)), 1)
+
+    @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")
+    def test_cmd_tja_falls_back_to_base64_video_when_filesystem_send_fails(self):
+        attempts = []
+
+        def flaky_send(message):
+            attempts.append(message)
+            if len(attempts) == 1:
+                return RuntimeError("remote napcat cannot read local path")
+            return None
+
+        event = _FakeEvent("/tja 180", send_side_effect=flaky_send)
+
+        async def run():
+            yielded = []
+            async for item in self.plugin.cmd_tja(event):
+                yielded.append(item)
+            return yielded
+
+        yielded = asyncio.run(run())
+        self.assertEqual(yielded, [])
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(len(event.sent), 1)
+        self.assertTrue(event.sent[0].chain[0].file.startswith("base64://"))

@@ -1,9 +1,15 @@
 import asyncio
+import time
+import uuid
 from base64 import b64encode
 from collections.abc import Mapping
 from math import isfinite
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
+import astrbot.api.message_components as Comp
 from astrbot.api import AstrBotConfig, logger
+from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.star import Context, Star, StarTools
 from astrbot.api.web import (
     PluginUploadFile,
@@ -13,14 +19,28 @@ from astrbot.api.web import (
     stream_response,
 )
 
+from .audio_analysis import AudioAnalysisError, analyze_audio
 from .chart import (
-    AUDIO_REFERENCE_PREFIX,
+    AUDIO_FILES_FIELD,
+    DON_SOUND_FIELD,
+    KA_SOUND_FIELD,
     ChartConfigError,
     ChartRequest,
-    audio_directory,
     audio_filename,
-    available_audio,
+    available_files,
+    configured_difficulty_constant,
+    file_directory,
+    file_reference_prefix,
     migrate_generation_settings,
+)
+from .chat_audio import (
+    ChatAudio,
+    ChatAudioError,
+    CommandSpec,
+    CommandUsageError,
+    extract_chat_audio,
+    extract_command_args,
+    parse_tja_command,
 )
 from .first8 import FirstEightModel, GenerationOptions, InferenceBusyError
 from .page_config import apply_page_settings, page_defaults, visible_schema
@@ -28,10 +48,18 @@ from .video import VideoRenderError, render_mp4
 
 PLUGIN_NAME = "astrbot_plugin_tja_generator"
 MAX_AUDIO_BYTES = 500 * 1024 * 1024
+MAX_SOUND_BYTES = 20 * 1024 * 1024
+CHAT_VIDEO_RETENTION_SECONDS = 600
+MAX_CACHED_CHAT_VIDEOS = 24
 PAGE_PARAMETERS = {
     "bpm": (float, "BPM"),
     "beats": (int, "总拍数"),
     "difficulty_constant": (float, "难度系数"),
+}
+FILE_FIELDS = {
+    AUDIO_FILES_FIELD: ("参考音频", MAX_AUDIO_BYTES),
+    DON_SOUND_FIELD: ("自定义咚音效", MAX_SOUND_BYTES),
+    KA_SOUND_FIELD: ("自定义咔音效", MAX_SOUND_BYTES),
 }
 
 
@@ -48,6 +76,45 @@ def _query_parameters() -> dict[str, int | float]:
     return parameters
 
 
+def _prune_chat_videos(directory: Path) -> None:
+    if not directory.exists():
+        return
+    now = time.time()
+    files: list[tuple[float, Path]] = []
+    for entry in directory.iterdir():
+        if not entry.is_file() or entry.suffix.lower() != ".mp4":
+            continue
+        try:
+            mtime = entry.stat().st_mtime
+        except OSError:
+            continue
+        if now - mtime > CHAT_VIDEO_RETENTION_SECONDS:
+            entry.unlink(missing_ok=True)
+        else:
+            files.append((mtime, entry))
+    files.sort(reverse=True)
+    for _, stale in files[MAX_CACHED_CHAT_VIDEOS:]:
+        stale.unlink(missing_ok=True)
+
+
+def _save_chat_video(data_dir: Path, payload: bytes) -> Path:
+    directory = data_dir.resolve() / "chat_videos"
+    directory.mkdir(parents=True, exist_ok=True)
+    _prune_chat_videos(directory)
+    target = directory / f"tja-{uuid.uuid4().hex[:12]}.mp4"
+    target.write_bytes(payload)
+    return target
+
+
+def _callback_api_configured() -> bool:
+    try:
+        from astrbot.core import astrbot_config
+
+        return bool(astrbot_config.get("callback_api_base"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 class TjaGenerator(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
@@ -57,7 +124,11 @@ class TjaGenerator(Star):
         self.data_dir = StarTools.get_data_dir(PLUGIN_NAME)
         self.model = FirstEightModel()
         self.page_schema = visible_schema(config.schema)
-        self.audio_extensions = config.schema["audio_files"]["file_types"]
+        self.audio_extensions = config.schema[AUDIO_FILES_FIELD]["file_types"]
+        self.file_extensions = {
+            field: config.schema.get(field, {}).get("file_types", self.audio_extensions)
+            for field in FILE_FIELDS
+        }
         self.audio_upload_lock = asyncio.Lock()
         context.register_web_api(
             f"/{PLUGIN_NAME}/settings",
@@ -67,6 +138,18 @@ class TjaGenerator(Star):
         )
         context.register_web_api(
             f"/{PLUGIN_NAME}/audio", self.upload_audio, ["POST"], "上传参考音频"
+        )
+        context.register_web_api(
+            f"/{PLUGIN_NAME}/sounds/don",
+            self.upload_don_sound,
+            ["POST"],
+            "上传自定义咚音效",
+        )
+        context.register_web_api(
+            f"/{PLUGIN_NAME}/sounds/ka",
+            self.upload_ka_sound,
+            ["POST"],
+            "上传自定义咔音效",
         )
         context.register_web_api(
             f"/{PLUGIN_NAME}/check", self.check, ["GET", "POST"], "检查本次谱面参数"
@@ -105,34 +188,41 @@ class TjaGenerator(Star):
             parameters=parameters,
         )
 
+    def _list_all_files(self) -> dict[str, list[dict[str, str]]]:
+        return {
+            field: available_files(self.data_dir, field, self.file_extensions[field])
+            for field in FILE_FIELDS
+        }
+
     async def settings(self):
         try:
-            audio = await asyncio.to_thread(
-                available_audio, self.data_dir, self.audio_extensions
-            )
+            files_by_field = await asyncio.to_thread(self._list_all_files)
         except (ChartConfigError, OSError, RuntimeError):
-            logger.warning("无法列出太鼓谱面生成器的参考音频", exc_info=True)
-            audio = []
+            logger.warning("无法列出太鼓谱面生成器的音频文件", exc_info=True)
+            files_by_field = {field: [] for field in FILE_FIELDS}
         return json_response(
             {
                 "schema": self.page_schema,
                 "settings": page_defaults(self.config, self.page_schema),
-                "audio": audio,
+                "audio": files_by_field[AUDIO_FILES_FIELD],
+                "files": files_by_field,
             },
             headers={"Cache-Control": "no-store"},
         )
 
-    async def upload_audio(self):
+    async def _upload_file_field(self, field: str):
+        label, max_bytes = FILE_FIELDS[field]
+        extensions = self.file_extensions[field]
         uploads = (await request.files()).getlist("file")
         if len(uploads) != 1 or not isinstance(uploads[0], PluginUploadFile):
-            return error_response("请选择一个参考音频。")
+            return error_response(f"请选择一个{label}文件。")
         upload = uploads[0]
         try:
-            name = audio_filename(upload.filename or "", self.audio_extensions)
+            name = audio_filename(upload.filename or "", extensions)
             if not await upload.read(1):
-                raise ChartConfigError("参考音频必须是非空文件。")
+                raise ChartConfigError(f"{label}必须是非空文件。")
             await upload.seek(0)
-            folder = audio_directory(self.data_dir)
+            folder = file_directory(self.data_dir, field)
             folder.mkdir(parents=True, exist_ok=True)
             async with self.audio_upload_lock:
                 original = folder / name
@@ -141,20 +231,32 @@ class TjaGenerator(Star):
                 while destination.exists() or destination.is_symlink():
                     destination = folder / f"{original.stem}-{suffix}{original.suffix}"
                     suffix += 1
-                await upload.save(destination, max_bytes=MAX_AUDIO_BYTES)
+                await upload.save(destination, max_bytes=max_bytes)
         except ChartConfigError as exc:
             return error_response(str(exc))
         except ValueError:
-            return error_response("参考音频超过 500 MiB 上传限制。", status_code=413)
+            limit_mb = max_bytes // (1024 * 1024)
+            return error_response(
+                f"{label}超过 {limit_mb} MiB 上传限制。", status_code=413
+            )
         except (OSError, RuntimeError):
-            logger.exception("太鼓谱面生成器无法保存参考音频")
-            return error_response("无法保存参考音频，请稍后重试。", status_code=503)
+            logger.exception("太鼓谱面生成器无法保存%s", label)
+            return error_response(f"无法保存{label}，请稍后重试。", status_code=503)
         return json_response(
             {
                 "name": destination.name,
-                "reference": f"{AUDIO_REFERENCE_PREFIX}{destination.name}",
+                "reference": f"{file_reference_prefix(field)}{destination.name}",
             }
         )
+
+    async def upload_audio(self):
+        return await self._upload_file_field(AUDIO_FILES_FIELD)
+
+    async def upload_don_sound(self):
+        return await self._upload_file_field(DON_SOUND_FIELD)
+
+    async def upload_ka_sound(self):
+        return await self._upload_file_field(KA_SOUND_FIELD)
 
     async def check(self):
         defaults = {
@@ -248,11 +350,178 @@ class TjaGenerator(Star):
                 )
         return json_response(result, headers={"Cache-Control": "no-store"})
 
+    def _build_chat_request(
+        self,
+        spec: CommandSpec,
+        chat_audio: ChatAudio | None,
+    ) -> tuple[ChartRequest, GenerationOptions]:
+        base_chart = self.config.get("chart")
+        base_model = self.config.get("model")
+        base_sampling = self.config.get("sampling")
+        chart_cfg = dict(base_chart) if isinstance(base_chart, Mapping) else {}
+        model_cfg = dict(base_model) if isinstance(base_model, Mapping) else {}
+        sampling_cfg = dict(base_sampling) if isinstance(base_sampling, Mapping) else {}
+
+        if spec.course is not None:
+            chart_cfg["course"] = spec.course
+        if spec.level is not None:
+            chart_cfg["level"] = spec.level
+        if spec.difficulty_constant is not None:
+            chart_cfg["difficulty_constant"] = spec.difficulty_constant
+
+        if chat_audio is None:
+            if spec.bpm is not None:
+                chart_cfg["bpm"] = spec.bpm
+            request_config = {
+                **self.config,
+                "input_mode": "parameters",
+                "render_video": True,
+                "chart": chart_cfg,
+                "model": model_cfg,
+                "sampling": sampling_cfg,
+            }
+            chart = ChartRequest.from_config(
+                request_config, self.data_dir, self.audio_extensions
+            )
+            options = GenerationOptions.from_config(request_config, chart)
+            return chart, options
+
+        # Audio-driven chat generation: auto-analyze beat grid, length, style, and section pressures.
+        raw_default_bpm = chart_cfg.get("bpm", 160.0)
+        fallback_bpm = (
+            float(raw_default_bpm)
+            if type(raw_default_bpm) in (int, float)
+            and isfinite(float(raw_default_bpm))
+            and 120.0 <= float(raw_default_bpm) <= 240.0
+            else 160.0
+        )
+        try:
+            configured_const = configured_difficulty_constant(chart_cfg, model_cfg)
+        except ChartConfigError:
+            configured_const = 0.0
+        effective_const = (
+            spec.difficulty_constant
+            if spec.difficulty_constant is not None
+            else (configured_const or None)
+        )
+
+        analysis = analyze_audio(
+            chat_audio.path,
+            bpm=spec.bpm,
+            default_bpm=fallback_bpm,
+            difficulty_constant=effective_const,
+        )
+        chart_cfg["bpm"] = analysis.bpm
+        chart_cfg["offset"] = analysis.offset
+        chart_cfg["beats"] = analysis.beats
+        if chat_audio.title_hint:
+            chart_cfg["title"] = chat_audio.title_hint
+
+        model_cfg["pressure"] = analysis.bar_pressures[0]
+        model_cfg["style"] = analysis.style
+        model_cfg["subdivision"] = analysis.subdivision
+
+        request_config = {
+            **self.config,
+            "input_mode": "parameters",
+            "render_video": True,
+            "chart": chart_cfg,
+            "model": model_cfg,
+            "sampling": sampling_cfg,
+        }
+        base_request = ChartRequest.from_config(
+            request_config, self.data_dir, self.audio_extensions
+        )
+        chart = ChartRequest(
+            mode="audio",
+            requirements=base_request.requirements,
+            title=base_request.title,
+            course=base_request.course,
+            level=base_request.level,
+            bpm=base_request.bpm,
+            offset=base_request.offset,
+            beats=base_request.beats,
+            audio_name=chat_audio.name,
+            render_video=True,
+            audio_path=chat_audio.path,
+            don_sound_path=base_request.don_sound_path,
+            ka_sound_path=base_request.ka_sound_path,
+        )
+        options = GenerationOptions.from_config(
+            request_config,
+            chart,
+            allow_extended=True,
+            bar_pressures=analysis.bar_pressures,
+        )
+        return chart, options
+
+    async def _send_video(
+        self, event: AstrMessageEvent, video_path: Path, video_bytes: bytes
+    ) -> None:
+        primary = MessageChain([Comp.Video.fromFileSystem(path=str(video_path))])
+        try:
+            await event.send(primary)
+            return
+        except Exception as exc:
+            if _callback_api_configured() or not hasattr(Comp.Video, "fromBase64"):
+                raise
+            logger.warning("文件路径发送谱面视频失败，尝试以 Base64 重试：%s", exc)
+        fallback = MessageChain(
+            [Comp.Video.fromBase64(b64encode(video_bytes).decode("ascii"))]
+        )
+        await event.send(fallback)
+
+    @filter.command("tja", alias={"TJA"})
+    async def cmd_tja(self, event: AstrMessageEvent):
+        """生成太鼓谱面视频：/tja <BPM> [星级/定数] [鬼|里]（可引用语音或音频文件）"""
+        event.stop_event()
+        with TemporaryDirectory(prefix="tja-chat-") as work_dir:
+            try:
+                chat_audio = await extract_chat_audio(event, Path(work_dir))
+                raw_args = extract_command_args(getattr(event, "message_str", "") or "")
+                spec = parse_tja_command(raw_args, has_audio=chat_audio is not None)
+                chart, options = await asyncio.to_thread(
+                    self._build_chat_request, spec, chat_audio
+                )
+                result = await asyncio.to_thread(self.model.generate, chart, options)
+                video_bytes = await asyncio.to_thread(render_mp4, chart, result["bars"])
+                video_path = await asyncio.to_thread(
+                    _save_chat_video, self.data_dir, video_bytes
+                )
+            except (
+                CommandUsageError,
+                ChatAudioError,
+                AudioAnalysisError,
+                ChartConfigError,
+                InferenceBusyError,
+                VideoRenderError,
+            ) as exc:
+                yield event.plain_result(str(exc))
+                return
+            except ImportError:
+                logger.exception("太鼓谱面模型依赖加载失败")
+                yield event.plain_result(
+                    "模型依赖加载失败，请确认插件依赖 ONNX Runtime 和 NumPy 已安装。"
+                )
+                return
+            except Exception:  # noqa: BLE001
+                logger.exception("群聊生成太鼓谱面视频失败")
+                yield event.plain_result("谱面视频生成失败，请查看 AstrBot 日志。")
+                return
+
+        try:
+            await self._send_video(event, video_path, video_bytes)
+        except Exception:  # noqa: BLE001
+            logger.exception("发送太鼓谱面视频失败")
+            yield event.plain_result("谱面视频已生成，但发送失败，请稍后重试。")
+
     async def terminate(self):
         routes = self.context.registered_web_apis
         handlers = (
             self.settings,
             self.upload_audio,
+            self.upload_don_sound,
+            self.upload_ka_sound,
             self.check,
             self.template,
             self.generate,

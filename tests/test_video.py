@@ -149,3 +149,69 @@ class PreviewTests(unittest.TestCase):
                 max(abs(sample) for sample in samples[next_bar : next_bar + rate // 8]),
                 1000,
             )
+
+    @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")
+    def test_custom_don_and_ka_sounds_support_nonstandard_wav_and_ogg(self):
+        import numpy as np
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # 48 kHz stereo custom don WAV (non-standard format -> decoded via FFmpeg)
+            custom_don = root / "custom_don.wav"
+            don_sr = 48000
+            don_t = np.arange(int(don_sr * 0.08)) / don_sr
+            don_sig = np.rint(
+                18000 * np.sin(2 * math.pi * 160 * don_t) * np.exp(-don_t * 30)
+            ).astype("<i2")
+            stereo = np.column_stack((don_sig, don_sig)).tobytes()
+            with wave.open(str(custom_don), "wb") as sample:
+                sample.setparams((2, 2, don_sr, 0, "NONE", "not compressed"))
+                sample.writeframes(stereo)
+
+            # Custom ka encoded as OGG Vorbis / Opus via FFmpeg
+            raw_ka = root / "raw_ka.wav"
+            ka_sr = 44100
+            ka_t = np.arange(int(ka_sr * 0.05)) / ka_sr
+            ka_sig = np.rint(
+                20000 * np.sin(2 * math.pi * 1200 * ka_t) * np.exp(-ka_t * 50)
+            ).astype("<i2")
+            with wave.open(str(raw_ka), "wb") as sample:
+                sample.setparams((1, 2, ka_sr, 0, "NONE", "not compressed"))
+                sample.writeframes(ka_sig.tobytes())
+            custom_ka = root / "custom_ka.ogg"
+            subprocess.run(
+                [
+                    which("ffmpeg"),
+                    "-v",
+                    "error",
+                    "-y",
+                    "-i",
+                    str(raw_ka),
+                    str(custom_ka),
+                ],
+                check=True,
+                timeout=10,
+            )
+
+            chart = replace(
+                self.chart,
+                beats=8,
+                don_sound_path=custom_don,
+                ka_sound_path=custom_ka,
+            )
+            hits_custom = root / "hits_custom.wav"
+            hits_default = root / "hits_default.wav"
+            video._write_hit_track(hits_custom, chart, ["1020", "3040"], 4.0)
+            video._write_hit_track(
+                hits_default,
+                replace(chart, don_sound_path=None, ka_sound_path=None),
+                ["1020", "3040"],
+                4.0,
+            )
+            self.assertNotEqual(hits_custom.read_bytes(), hits_default.read_bytes())
+
+            clip = video.render_mp4(chart, ["1020", "3040"])
+            self.assertEqual(clip[4:8], b"ftyp")
+            self.assertIn(b"avc1", clip)
+            self.assertIn(b"mp4a", clip)
+            self.assertNotIn(b"Versilian Community Sample Library", clip)

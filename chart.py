@@ -7,7 +7,11 @@ from pathlib import Path
 
 BEATS_PER_MEASURE = 4
 MAX_TEMPLATE_MEASURES = 256
-AUDIO_REFERENCE_PREFIX = "files/audio_files/"
+AUDIO_FILES_FIELD = "audio_files"
+DON_SOUND_FIELD = "don_sound"
+KA_SOUND_FIELD = "ka_sound"
+AUDIO_REFERENCE_PREFIX = f"files/{AUDIO_FILES_FIELD}/"
+DEFAULT_SOUND_EXTENSIONS = ("wav", "ogg", "mp3", "flac", "m4a")
 _LEGACY_SETTING = -1
 
 
@@ -107,11 +111,49 @@ def audio_filename(name: str, extensions: list[str]) -> str:
     return name
 
 
+def file_reference_prefix(field: str) -> str:
+    return f"files/{field}/"
+
+
+def file_directory(data_dir: Path, field: str) -> Path:
+    if not field or any(char in field for char in "/\\:") or field in (".", ".."):
+        raise ChartConfigError("文件目录字段无效。")
+    folder = data_dir.resolve() / "files" / field
+    if folder.resolve() != folder:
+        raise ChartConfigError("上传目录应位于本插件的文件目录内。")
+    return folder
+
+
 def audio_directory(data_dir: Path) -> Path:
-    folder = data_dir.resolve() / "files" / "audio_files"
+    folder = data_dir.resolve() / "files" / AUDIO_FILES_FIELD
     if folder.resolve() != folder:
         raise ChartConfigError("参考音频目录应位于本插件的文件目录内。")
     return folder
+
+
+def _resolve_uploaded_file(
+    reference: object,
+    data_dir: Path,
+    field: str,
+    extensions: list[str] | tuple[str, ...],
+    label: str,
+) -> tuple[str, Path]:
+    prefix = file_reference_prefix(field)
+    if not isinstance(reference, str) or not reference.startswith(prefix):
+        raise ChartConfigError(f"请从「{label}」中选择已上传的文件。")
+    name = audio_filename(reference.removeprefix(prefix), list(extensions))
+
+    try:
+        folder = file_directory(data_dir, field)
+        path = (folder / name).resolve(strict=True)
+        if path.parent != folder:
+            raise ChartConfigError(f"{label}必须位于本插件的上传目录。")
+        info = path.stat()
+    except (OSError, RuntimeError) as exc:
+        raise ChartConfigError(f"无法读取{label}，请重新上传或选择文件。") from exc
+    if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
+        raise ChartConfigError(f"{label}必须是非空文件，请重新上传。")
+    return name, path
 
 
 def _uploaded_audio(
@@ -119,42 +161,51 @@ def _uploaded_audio(
 ) -> tuple[str, Path]:
     if not isinstance(references, list) or len(references) != 1:
         raise ChartConfigError("音频模式需要一个参考音频，请上传或选择一个文件。")
-
-    reference = references[0]
-    if not isinstance(reference, str) or not reference.startswith(
-        AUDIO_REFERENCE_PREFIX
-    ):
-        raise ChartConfigError("请从「参考音频」中选择已上传的文件。")
-    name = audio_filename(reference.removeprefix(AUDIO_REFERENCE_PREFIX), extensions)
-
-    try:
-        folder = audio_directory(data_dir)
-        path = (folder / name).resolve(strict=True)
-        if path.parent != folder:
-            raise ChartConfigError("参考音频必须位于本插件的音频上传目录。")
-        info = path.stat()
-    except (OSError, RuntimeError) as exc:
-        raise ChartConfigError("无法读取参考音频，请重新上传或选择文件。") from exc
-    if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
-        raise ChartConfigError("参考音频必须是非空文件，请重新上传。")
-    return name, path
+    return _resolve_uploaded_file(
+        references[0], data_dir, AUDIO_FILES_FIELD, extensions, "参考音频"
+    )
 
 
-def available_audio(data_dir: Path, extensions: list[str]) -> list[dict[str, str]]:
-    folder = audio_directory(data_dir)
+def resolve_optional_sound(
+    references: object,
+    data_dir: Path,
+    field: str,
+    extensions: list[str] | tuple[str, ...],
+    label: str,
+) -> Path | None:
+    if references is None or references == []:
+        return None
+    if not isinstance(references, list) or len(references) > 1:
+        raise ChartConfigError(f"{label}最多选择一个文件，留空则使用默认音效。")
+    allowed = list(extensions) if extensions else list(DEFAULT_SOUND_EXTENSIONS)
+    _, path = _resolve_uploaded_file(references[0], data_dir, field, allowed, label)
+    return path
+
+
+def available_files(
+    data_dir: Path, field: str, extensions: list[str] | tuple[str, ...]
+) -> list[dict[str, str]]:
+    folder = file_directory(data_dir, field)
     if not folder.exists():
         return []
+    prefix = file_reference_prefix(field)
     files = []
     for entry in sorted(folder.iterdir(), key=lambda item: item.name.casefold()):
         if entry.suffix[1:].lower() not in extensions:
             continue
-        reference = f"{AUDIO_REFERENCE_PREFIX}{entry.name}"
+        reference = f"{prefix}{entry.name}"
         try:
-            name, _ = _uploaded_audio([reference], data_dir, extensions)
+            name, _ = _resolve_uploaded_file(
+                reference, data_dir, field, extensions, field
+            )
         except ChartConfigError:
             continue
         files.append({"name": name, "reference": reference})
     return files
+
+
+def available_audio(data_dir: Path, extensions: list[str]) -> list[dict[str, str]]:
+    return available_files(data_dir, AUDIO_FILES_FIELD, extensions)
 
 
 @dataclass(frozen=True)
@@ -170,6 +221,8 @@ class ChartRequest:
     audio_name: str
     render_video: bool
     audio_path: Path | None = None
+    don_sound_path: Path | None = None
+    ka_sound_path: Path | None = None
 
     @property
     def measures(self) -> int:
@@ -211,8 +264,23 @@ class ChartRequest:
         audio_name, audio_path = "", None
         if mode == "audio":
             audio_name, audio_path = _uploaded_audio(
-                config.get("audio_files"), data_dir, audio_extensions
+                config.get(AUDIO_FILES_FIELD), data_dir, audio_extensions
             )
+        sound_extensions = audio_extensions or list(DEFAULT_SOUND_EXTENSIONS)
+        don_sound_path = resolve_optional_sound(
+            config.get(DON_SOUND_FIELD),
+            data_dir,
+            DON_SOUND_FIELD,
+            sound_extensions,
+            "自定义咚音效",
+        )
+        ka_sound_path = resolve_optional_sound(
+            config.get(KA_SOUND_FIELD),
+            data_dir,
+            KA_SOUND_FIELD,
+            sound_extensions,
+            "自定义咔音效",
+        )
         return cls(
             mode=mode,
             requirements=requirements.strip(),
@@ -225,6 +293,8 @@ class ChartRequest:
             audio_name=audio_name,
             render_video=render_video,
             audio_path=audio_path,
+            don_sound_path=don_sound_path,
+            ka_sound_path=ka_sound_path,
         )
 
     def blank_tja(self) -> str:

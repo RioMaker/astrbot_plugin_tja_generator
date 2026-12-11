@@ -20,11 +20,34 @@ const status = document.getElementById("status");
 const pageHints = {
   input_mode: "",
   audio_files: "音频模式下使用所选文件，BPM 和偏移由谱面参数指定。",
+  don_sound: "留空使用内置默认咚音效；可在插件设置中保存为全局默认。",
+  ka_sound: "留空使用内置默认咔音效；可在插件设置中保存为全局默认。",
   requirements: "制谱备注。模型使用页面上的结构化参数。",
   "chart.course": "模型生成支持鬼谱和里谱。",
   "chart.bpm": "模型生成支持 120～240 BPM。",
   "chart.beats": "每小节 4 拍。模型生成 1～32 拍，空白模板最长 1024 拍。",
   "chart.difficulty_constant": "填 0 表示不指定，或填 2.0～11.1。",
+};
+
+const fileFieldConfig = {
+  audio_files: {
+    placeholder: "请选择参考音频",
+    buttonText: "上传音频",
+    endpoint: "audio",
+    uploadingText: "正在上传参考音频…",
+  },
+  don_sound: {
+    placeholder: "使用内置默认咚音效",
+    buttonText: "上传咚音效",
+    endpoint: "sounds/don",
+    uploadingText: "正在上传自定义咚音效…",
+  },
+  ka_sound: {
+    placeholder: "使用内置默认咔音效",
+    buttonText: "上传咔音效",
+    endpoint: "sounds/ka",
+    uploadingText: "正在上传自定义咔音效…",
+  },
 };
 
 let schema = {};
@@ -58,13 +81,14 @@ async function runAction(message, action) {
   }
 }
 
-function fileControl(meta, selection, audio) {
+function fileControl(path, meta, selection, files) {
+  const cfg = fileFieldConfig[path] ?? fileFieldConfig.audio_files;
   const select = document.createElement("select");
-  select.add(new Option("请选择参考音频", ""));
-  for (const file of audio) select.add(new Option(file.name, file.reference));
+  select.add(new Option(cfg.placeholder, ""));
+  for (const file of files) select.add(new Option(file.name, file.reference));
   if (Array.isArray(selection) && selection.length === 1) {
     const stored = selection[0];
-    if (audio.some((file) => file.reference === stored)) select.value = stored;
+    if (files.some((file) => file.reference === stored)) select.value = stored;
   }
 
   const uploader = document.createElement("input");
@@ -73,13 +97,13 @@ function fileControl(meta, selection, audio) {
   uploader.hidden = true;
   const button = document.createElement("button");
   button.type = "button";
-  button.textContent = "上传音频";
+  button.textContent = cfg.buttonText;
   button.addEventListener("click", () => uploader.click());
   uploader.addEventListener("change", async () => {
     const file = uploader.files[0];
     if (!file) return;
-    await runAction("正在上传参考音频…", async () => {
-      const uploaded = await bridge.upload("audio", file);
+    await runAction(cfg.uploadingText, async () => {
+      const uploaded = await bridge.upload(cfg.endpoint, file);
       select.add(new Option(uploaded.name, uploaded.reference));
       select.value = uploaded.reference;
       setStatus("已选中 " + uploaded.name + "。");
@@ -92,7 +116,7 @@ function fileControl(meta, selection, audio) {
   return { input: select, controls };
 }
 
-function renderField(container, path, meta, value, audio) {
+function renderField(container, path, meta, value, files) {
   const wrapper = document.createElement("div");
   wrapper.className = "field";
   wrapper.dataset.setting = path;
@@ -102,7 +126,7 @@ function renderField(container, path, meta, value, audio) {
   let input;
   let controls;
   if (meta.type === "file") {
-    ({ input, controls } = fileControl(meta, value, audio));
+    ({ input, controls } = fileControl(path, meta, value, files));
   } else if (meta.options) {
     input = document.createElement("select");
     meta.options.forEach((option, index) => {
@@ -169,7 +193,8 @@ function renderSettings(data) {
     if (meta.type === "object") {
       (key === "chart" ? chart : models).append(renderGroup(key, meta, data.settings[key]));
     } else {
-      renderField(source, key, meta, data.settings[key], data.audio);
+      const fieldFiles = data.files?.[key] ?? (key === "audio_files" ? data.audio : []);
+      renderField(source, key, meta, data.settings[key], fieldFiles);
     }
   }
 

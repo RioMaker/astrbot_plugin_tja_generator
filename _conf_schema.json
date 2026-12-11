@@ -28,6 +28,22 @@
     "file_types": ["ogg", "wav", "mp3", "flac", "m4a"],
     "hint": "音频模式将所选文件名写入 TJA 的 WAVE。拍速和偏移使用下方手动填写的值。"
   },
+  "don_sound": {
+    "type": "file",
+    "description": "自定义咚音效",
+    "default": [],
+    "file_types": ["wav", "ogg", "mp3", "flac", "m4a"],
+    "hint": "留空使用内置默认咚音效。上传单个音频文件即可替换为街机等自定义咚音效（支持 WAV/OGG/MP3/FLAC/M4A）。",
+    "obvious_hint": true
+  },
+  "ka_sound": {
+    "type": "file",
+    "description": "自定义咔音效",
+    "default": [],
+    "file_types": ["wav", "ogg", "mp3", "flac", "m4a"],
+    "hint": "留空使用内置默认咔音效。上传单个音频文件即可替换为街机等自定义咔音效（支持 WAV/OGG/MP3/FLAC/M4A）。",
+    "obvious_hint": true
+  },
   "chart": {
     "type": "object",
     "description": "生成参数",

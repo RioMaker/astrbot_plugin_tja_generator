@@ -136,3 +136,33 @@ class ChartConfigTests(unittest.TestCase):
         for beats in (1, 1024):
             self.config["chart"]["beats"] = beats
             self.assertEqual(self.request().beats, beats)
+
+    def test_custom_don_and_ka_sound_files_are_optional_and_validated(self):
+        chart = self.request()
+        self.assertIsNone(chart.don_sound_path)
+        self.assertIsNone(chart.ka_sound_path)
+
+        don_ref = "files/don_sound/arcade_don.ogg"
+        ka_ref = "files/ka_sound/arcade_ka.wav"
+        don_path = self.root / don_ref
+        ka_path = self.root / ka_ref
+        don_path.parent.mkdir(parents=True)
+        ka_path.parent.mkdir(parents=True)
+        don_path.write_bytes(b"OggSfixture")
+        ka_path.write_bytes(b"RIFFfixture")
+
+        self.config["don_sound"] = [don_ref]
+        self.config["ka_sound"] = [ka_ref]
+        chart = self.request()
+        self.assertEqual(chart.don_sound_path, don_path.resolve())
+        self.assertEqual(chart.ka_sound_path, ka_path.resolve())
+
+        for invalid in (
+            [don_ref, don_ref],
+            ["files/audio_files/arcade_don.ogg"],
+            ["files/don_sound/../escape.wav"],
+            ["files/don_sound/bad.txt"],
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.config["don_sound"] = invalid
+                self.request()

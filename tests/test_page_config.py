@@ -58,3 +58,15 @@ class PageConfigTests(unittest.TestCase):
                 chart_module.available_audio(data_dir, ["ogg", "wav"]),
                 [{"name": "测试.OGG", "reference": "files/audio_files/测试.OGG"}],
             )
+
+    def test_custom_hit_sound_settings_flow_through_page_config(self):
+        fields = {
+            "don_sound": ["files/don_sound/arcade_don.wav"],
+            "ka_sound": ["files/ka_sound/arcade_ka.ogg"],
+        }
+        merged = page_config.apply_page_settings(self.config, self.schema, fields)
+        self.assertEqual(merged["don_sound"], fields["don_sound"])
+        self.assertEqual(merged["ka_sound"], fields["ka_sound"])
+        defaults_view = page_config.page_defaults(merged, self.schema)
+        self.assertEqual(defaults_view["don_sound"], fields["don_sound"])
+        self.assertEqual(defaults_view["ka_sound"], fields["ka_sound"])
