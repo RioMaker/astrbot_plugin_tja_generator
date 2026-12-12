@@ -340,6 +340,37 @@ class CommandParserTests(unittest.TestCase):
             (None, 8, 8.7, "Edit"),
         )
 
+        # Quoted audio requires no BPM; supports note limits and title/tittle custom titles.
+        spec = chat_audio.parse_tja_command("8.0 【16，24】", has_audio=True)
+        self.assertEqual(spec.bpm, None)
+        self.assertEqual((spec.level, spec.difficulty_constant), (8, 8.0))
+        self.assertEqual(spec.allowed_subdivisions, (16, 24))
+        self.assertIsNone(spec.custom_title)
+
+        spec = chat_audio.parse_tja_command(
+            '9.5 里 [12, 16] tittle="夏祭 2026"', has_audio=True
+        )
+        self.assertEqual(spec.bpm, None)
+        self.assertEqual(
+            (spec.level, spec.difficulty_constant, spec.course), (9, 9.5, "Edit")
+        )
+        self.assertEqual(spec.allowed_subdivisions, (12, 16))
+        self.assertEqual(spec.custom_title, "夏祭 2026")
+
+        spec = chat_audio.parse_tja_command(
+            "180 8.0 【16，24】 title=千本樱", has_audio=False
+        )
+        self.assertEqual(
+            (
+                spec.bpm,
+                spec.level,
+                spec.difficulty_constant,
+                spec.allowed_subdivisions,
+                spec.custom_title,
+            ),
+            (180.0, 8, 8.0, (16, 24), "千本樱"),
+        )
+
         for bad, has_audio in (
             ("", False),
             ("119", False),
@@ -347,6 +378,8 @@ class CommandParserTests(unittest.TestCase):
             ("180 12", False),
             ("180 0.5", False),
             ("180 未知词", False),
+            ("8.0 【32】", True),
+            ("8.0 【】", True),
         ):
             with (
                 self.subTest(bad=bad, has_audio=has_audio),
@@ -604,6 +637,53 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         self.assertGreater(max(options.bar_subdivisions), 16)
         self.assertGreater(len(set(options.bar_rhythm_roles)), 1)
         self.assertTrue(any(len(bar) > 16 for bar in captured["bars"]))
+        self.assertFalse(chart.show_title)
+
+    @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")
+    def test_cmd_tja_quoted_audio_auto_bpm_note_limit_and_custom_title(self):
+        wav_path = _write_test_wav(
+            self.data_dir / "auto_bpm_clip.wav", duration=10.0, bpm=180.0
+        )
+        event = _FakeEvent(
+            "/tja 8.0 【16，24】 tittle=自定义练习曲",
+            chain=[
+                _Reply(
+                    id="501",
+                    chain=[_Record(file="clip.wav", converted=wav_path)],
+                    sender_nickname="阿咚",
+                )
+            ],
+        )
+
+        captured = {}
+        orig_generate = self.plugin.model.generate
+
+        def spy_generate(chart, options):
+            captured["chart"] = chart
+            captured["options"] = options
+            res = orig_generate(chart, options)
+            captured["bars"] = res["bars"]
+            return res
+
+        async def run():
+            yielded = []
+            with patch.object(self.plugin.model, "generate", side_effect=spy_generate):
+                async for item in self.plugin.cmd_tja(event):
+                    yielded.append(item)
+            return yielded
+
+        yielded = asyncio.run(run())
+        self.assertEqual(yielded, [])
+        self.assertEqual(len(event.sent), 1)
+        chart = captured["chart"]
+        options = captured["options"]
+        self.assertAlmostEqual(chart.bpm, 180.0, delta=3.0)
+        self.assertTrue(chart.show_title)
+        self.assertEqual(chart.title, "自定义练习曲")
+        self.assertEqual(chart.difficulty_constant, 8.0)
+        self.assertEqual(options.allowed_subdivisions, (16, 24))
+        for bar in captured["bars"]:
+            self.assertNotEqual(len(bar), 48)
 
     @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")
     def test_cmd_tja_falls_back_to_base64_video_when_filesystem_send_fails(self):

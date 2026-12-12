@@ -47,6 +47,7 @@ class AudioAnalysis:
     bar_styles: tuple[str, ...]
     bar_subdivisions: tuple[int, ...]
     bar_rhythm_roles: tuple[str, ...]
+    bar_bpms: tuple[float, ...]
     style: str
     subdivision: str
     truncated: bool = False
@@ -223,11 +224,11 @@ def _estimate_bpm(onset_env: np.ndarray, fps: float, fallback_bpm: float) -> flo
         score = float(acf[lag])
         if 2 * lag < len(acf):
             score += 0.45 * float(acf[2 * lag])
-        if lag // 2 >= min_lag:
-            score += 0.25 * float(acf[lag // 2])
-        # Mild perceptual prior centered near 145 BPM to avoid extreme harmonics.
-        prior = math.exp(-0.5 * ((math.log2(cand_bpm / 145.0)) / 0.55) ** 2)
-        weighted = score * (0.7 + 0.3 * prior)
+        if lag // 2 >= 2:
+            score += 0.30 * float(acf[lag // 2])
+        # Mild perceptual prior centered near 160 BPM to avoid 2/3 subharmonic traps.
+        prior = math.exp(-0.5 * ((math.log2(cand_bpm / 160.0)) / 0.6) ** 2)
+        weighted = score * (0.72 + 0.28 * prior)
         if weighted > best_score:
             best_score = weighted
             best_lag = lag
@@ -431,10 +432,15 @@ def _choose_section_rhythm(
 
     # Strong triplet / shuffle / 6-tuplet section.
     if triplet_energy > s16_score * 1.12 and triplet_energy > base_floor:
-        if (
-            pressure == "high"
-            and (s24_score >= t12_score * 0.48 or rapid_ratio >= 0.16 or const >= 7.8)
-        ) or (s24_score >= t12_score * 0.85 and const >= 6.8):
+        if const >= 6.8 and (
+            (
+                pressure == "high"
+                and (
+                    s24_score >= t12_score * 0.48 or rapid_ratio >= 0.16 or const >= 7.8
+                )
+            )
+            or s24_score >= t12_score * 0.85
+        ):
             return "stream24"
         return "triplet"
 
@@ -444,12 +450,16 @@ def _choose_section_rhythm(
         and triplet_energy > base_floor
         and 0.80 <= triplet_energy / max(s16_score, 1e-6) <= 1.25
         and pressure in ("mid", "high")
-        and const >= 6.0
+        and const >= 7.2
     ):
         return "mixed48"
 
     # Intense / climax section: allow 24th streams or 48th mixed bursts beyond 16th.
     if pressure == "high":
+        if const < 4.5:
+            return "eighth" if const < 3.5 else "straight"
+        if const < 6.0:
+            return "straight"
         if s24_score > s16_score * 0.90 or triplet_energy > s16_score * 0.95:
             return "stream24"
         if rapid_ratio >= 0.20:
@@ -467,7 +477,7 @@ def _choose_section_rhythm(
         return "straight"
 
     # Mid-energy section with rapid rolls or high chart constant.
-    if const <= 3.5:
+    if const <= 4.0:
         return "eighth"
     if rapid_ratio >= 0.32 and const >= 8.5:
         return "mixed48"
@@ -808,6 +818,7 @@ def analyze_pcm(
         bar_styles=bar_styles,
         bar_subdivisions=bar_subdivisions,
         bar_rhythm_roles=bar_roles,
+        bar_bpms=(resolved_bpm,) * len(bar_pressures),
         style=dominant_style,
         subdivision=dominant_subdiv,
         truncated=truncated,

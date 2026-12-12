@@ -70,19 +70,27 @@ KNOWN_NON_AUDIO_EXTENSIONS = frozenset(
 _ONI_KEYWORDS = frozenset({"鬼", "鬼谱", "鬼譜", "oni"})
 _EDIT_KEYWORDS = frozenset({"里", "裏", "里鬼", "裏鬼", "里谱", "裏譜", "edit", "ura"})
 _BPM_TOKEN = re.compile(
-    r"^(?:bpm\s*[:=]?\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*bpm)$", re.IGNORECASE
+    r"^(?:bpm\s*[:=：]?\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*bpm)$", re.IGNORECASE
 )
 _RATING_TOKEN = re.compile(
-    r"^(?:(?:[★☆*]|lv\.?|level|星级?|定数)\s*[:=]?\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:星|★|☆|定数))$",
+    r"^(?:(?:[★☆*]|lv\.?|level|星级?|定数)\s*[:=：]?\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:星|★|☆|定数))$",
     re.IGNORECASE,
 )
+_TITLE_ASSIGN = re.compile(
+    r'(?:^|[\s\u3000])(?:title|tittle|标题)\s*[=:：]\s*(?:"([^"]+)"|\'([^\']+)\'|“([^”]+)”|([^\s\u3000]+))',
+    re.IGNORECASE,
+)
+_BRACKET_GROUP = re.compile(r"(【[^】]*】|\[[^\]]*\]|（[^）]*）|\([^)]*\))")
 _NUMBER_TOKEN = re.compile(r"^\d+(?:\.\d+)?$")
 _HASH_LIKE_STEM = re.compile(r"^[0-9a-f_-]{16,}$", re.IGNORECASE)
+_SUPPORTED_NOTE_DIVISIONS = frozenset({4, 8, 12, 16, 24, 48})
 
 USAGE_TEXT = (
-    "用法：/tja <BPM> [星级/定数] [鬼|里]\n"
-    "例：/tja 180、/tja 180 8.5、/tja 180 10.6 里\n"
-    "引用群内语音或音频文件时可发送 /tja [BPM] [星级/定数] [鬼|里] 自动配谱。"
+    "用法：\n"
+    "· 引用语音/音频：/tja [定数/星级] [【16，24】] [鬼|里] [title=标题]（自动识别 BPM）\n"
+    "  例：/tja 8.0 【16，24】、/tja 9.5 里 tittle=练习曲\n"
+    "· 无引用音频：/tja <BPM> [定数/星级] [【16，24】] [鬼|里] [title=标题]\n"
+    "  例：/tja 180、/tja 180 8.0 【16，24】"
 )
 
 
@@ -100,6 +108,8 @@ class CommandSpec:
     level: int | None
     difficulty_constant: float | None
     course: str | None
+    allowed_subdivisions: tuple[int, ...] | None = None
+    custom_title: str | None = None
 
 
 @dataclass(frozen=True)
@@ -130,32 +140,89 @@ def extract_command_args(message_str: str) -> str:
     return stripped
 
 
-def _strip_brackets(token: str) -> str:
-    pairs = (("【", "】"), ("[", "]"), ("(", ")"), ("（", "）"))
-    changed = True
-    while changed and len(token) >= 2:
-        changed = False
-        for left, right in pairs:
-            if token.startswith(left) and token.endswith(right):
-                token = token[1:-1].strip()
-                changed = True
-    return token
+def _parse_division_list(inner: str) -> tuple[int, ...]:
+    parts = [
+        part.strip()
+        for part in re.split(r"[,，、/|\s\u3000]+", inner.strip())
+        if part.strip()
+    ]
+    if not parts:
+        raise CommandUsageError(
+            "音符限制不能为空，支持 4、8、12、16、24、48（例如 【16，24】）。"
+        )
+    divisions: list[int] = []
+    for part in parts:
+        cleaned = re.sub(r"分(?:音符)?$", "", part)
+        if not cleaned.isdigit():
+            raise CommandUsageError(
+                f"无法识别音符限制「{part}」，仅支持 4、8、12、16、24、48（例如 【16，24】）。"
+            )
+        value = int(cleaned)
+        if value not in _SUPPORTED_NOTE_DIVISIONS:
+            raise CommandUsageError(
+                f"不支持 {value} 分音符限制，仅支持 4、8、12、16、24、48（低于 16 分的散音默认不受限制）。"
+            )
+        divisions.append(value)
+    return tuple(sorted(set(divisions)))
 
 
 def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
-    tokens = [
-        _strip_brackets(part)
-        for part in re.split(r"[\s\u3000]+", (raw_args or "").strip())
-        if part.strip()
-    ]
-    tokens = [t for t in tokens if t]
+    text = (raw_args or "").strip()
+    custom_title: str | None = None
+
+    def _capture_title(match: re.Match[str]) -> str:
+        nonlocal custom_title
+        if custom_title is not None:
+            raise CommandUsageError("标题参数重复。")
+        raw_value = next(group for group in match.groups() if group is not None)
+        cleaned = _sanitize_single_line(raw_value)
+        if not cleaned:
+            raise CommandUsageError("自定义标题不能为空。")
+        custom_title = cleaned[:96]
+        return " "
+
+    text = _TITLE_ASSIGN.sub(_capture_title, text)
+
+    # Extract bracketed groups intact before whitespace splitting so "【16， 24】" stays one token.
+    tokens: list[tuple[bool, str]] = []
+    pos = 0
+    for match in _BRACKET_GROUP.finditer(text):
+        before = text[pos : match.start()].strip()
+        if before:
+            for part in re.split(r"[\s\u3000]+", before):
+                if part:
+                    tokens.append((False, part))
+        tokens.append((True, match.group(1)))
+        pos = match.end()
+    after = text[pos:].strip()
+    if after:
+        for part in re.split(r"[\s\u3000]+", after):
+            if part:
+                tokens.append((False, part))
 
     bpm: float | None = None
     rating: float | None = None
     course: str | None = None
+    allowed_subdivisions: tuple[int, ...] | None = None
     bare_numbers: list[float] = []
 
-    for token in tokens:
+    for is_bracketed, token in tokens:
+        if is_bracketed:
+            inner = token[1:-1].strip()
+            # Keep backward compatibility for "/tja 【180】" when no audio is quoted.
+            if (
+                not has_audio
+                and bpm is None
+                and _NUMBER_TOKEN.fullmatch(inner)
+                and MIN_MODEL_BPM <= float(inner) <= MAX_MODEL_BPM
+            ):
+                bpm = float(inner)
+                continue
+            if allowed_subdivisions is not None:
+                raise CommandUsageError("音符限制参数重复。")
+            allowed_subdivisions = _parse_division_list(inner)
+            continue
+
         lower = token.lower()
         if lower in _ONI_KEYWORDS:
             if course is not None:
@@ -186,23 +253,30 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
 
         raise CommandUsageError(f"无法识别参数「{token}」。\n{USAGE_TEXT}")
 
-    for num in bare_numbers:
-        if bpm is None:
-            # When audio is quoted and only one small number (<= 11.1) is supplied,
-            # treat it as star rating / chart constant and auto-detect BPM from audio.
-            if (
-                has_audio
-                and rating is None
-                and len(bare_numbers) == 1
-                and 1.0 <= num <= 11.1
-            ):
+    if has_audio:
+        # When audio is quoted, BPM is auto-detected; bare number is difficulty constant/star rating.
+        if len(bare_numbers) == 1:
+            if rating is not None:
+                raise CommandUsageError(f"参数过多。\n{USAGE_TEXT}")
+            rating = bare_numbers[0]
+        elif len(bare_numbers) == 2 and bpm is None and rating is None:
+            # Tolerate legacy "<bpm> <rating>" ordering if user explicitly typed both numbers.
+            if MIN_MODEL_BPM <= bare_numbers[0] <= MAX_MODEL_BPM:
+                bpm, rating = bare_numbers[0], bare_numbers[1]
+            else:
+                raise CommandUsageError(
+                    f"引用音频时无需填写 BPM（会自动识别），直接填写定数即可。\n{USAGE_TEXT}"
+                )
+        elif len(bare_numbers) >= 2:
+            raise CommandUsageError(f"参数过多。\n{USAGE_TEXT}")
+    else:
+        for num in bare_numbers:
+            if bpm is None:
+                bpm = num
+            elif rating is None:
                 rating = num
             else:
-                bpm = num
-        elif rating is None:
-            rating = num
-        else:
-            raise CommandUsageError(f"参数过多。\n{USAGE_TEXT}")
+                raise CommandUsageError(f"参数过多。\n{USAGE_TEXT}")
 
     if bpm is not None:
         if not math.isfinite(bpm) or not MIN_MODEL_BPM <= bpm <= MAX_MODEL_BPM:
@@ -222,6 +296,8 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
         level=level,
         difficulty_constant=constant,
         course=course,
+        allowed_subdivisions=allowed_subdivisions,
+        custom_title=custom_title,
     )
 
 

@@ -15,6 +15,14 @@
     "hint": "开启后，生成页默认选中「TJA + MP4」。也可以在生成页选择本次输出。MP4 需要服务端 FFmpeg。",
     "obvious_hint": true
   },
+  "video_fps": {
+    "type": "string",
+    "description": "视频帧率（FPS）",
+    "options": ["60", "90", "120"],
+    "labels": ["60 FPS（流畅推荐）", "90 FPS（高帧率）", "120 FPS（极速高刷）"],
+    "default": "60",
+    "hint": "设置导出 MP4 谱面视频的帧率（60～120 FPS）。60 FPS 在手机 QQ 与浏览器兼容性最佳。"
+  },
   "requirements": {
     "type": "text",
     "description": "补充制谱要求",

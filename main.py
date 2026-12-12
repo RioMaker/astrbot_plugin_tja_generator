@@ -3,6 +3,7 @@ import time
 import uuid
 from base64 import b64encode
 from collections.abc import Mapping
+from dataclasses import replace
 from math import isfinite
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -371,7 +372,20 @@ class TjaGenerator(Star):
         bars = result.pop("bars")
         if render_video:
             try:
-                video = await asyncio.to_thread(render_mp4, chart, bars)
+                default_title = (
+                    self.config.schema.get("chart", {})
+                    .get("items", {})
+                    .get("title", {})
+                    .get("default", "练习曲")
+                )
+                render_chart = replace(
+                    chart,
+                    show_title=bool(chart.title and chart.title != default_title),
+                    difficulty_constant=options.source_constant,
+                    pressure=options.pressure,
+                    bar_pressures=options.bar_pressures,
+                )
+                video = await asyncio.to_thread(render_mp4, render_chart, bars)
                 result["video_mp4"] = b64encode(video).decode("ascii")
             except VideoRenderError as exc:
                 result["video_error"] = str(exc)
@@ -401,6 +415,9 @@ class TjaGenerator(Star):
             chart_cfg["level"] = spec.level
         if spec.difficulty_constant is not None:
             chart_cfg["difficulty_constant"] = spec.difficulty_constant
+        if spec.custom_title is not None:
+            chart_cfg["title"] = spec.custom_title
+        show_title = spec.custom_title is not None
 
         if chat_audio is None:
             if spec.bpm is not None:
@@ -416,10 +433,22 @@ class TjaGenerator(Star):
             chart = ChartRequest.from_config(
                 request_config, self.data_dir, self.audio_extensions
             )
-            options = GenerationOptions.from_config(request_config, chart)
+            options = GenerationOptions.from_config(
+                request_config,
+                chart,
+                allowed_subdivisions=spec.allowed_subdivisions,
+            )
+            chart = replace(
+                chart,
+                show_title=show_title,
+                difficulty_constant=options.source_constant,
+                pressure=options.pressure,
+                bar_pressures=options.bar_pressures,
+                bar_bpms=(chart.bpm,) * chart.measures,
+            )
             return chart, options
 
-        # Audio-driven chat generation: auto-analyze beat grid, length, style, and section pressures.
+        # Audio-driven chat generation: auto-detect BPM, beat grid, length, style, and section rhythms.
         raw_default_bpm = chart_cfg.get("bpm", 160.0)
         fallback_bpm = (
             float(raw_default_bpm)
@@ -447,7 +476,7 @@ class TjaGenerator(Star):
         chart_cfg["bpm"] = analysis.bpm
         chart_cfg["offset"] = analysis.offset
         chart_cfg["beats"] = analysis.beats
-        if chat_audio.title_hint:
+        if spec.custom_title is None and chat_audio.title_hint:
             chart_cfg["title"] = chat_audio.title_hint
 
         model_cfg["pressure"] = analysis.bar_pressures[0]
@@ -479,6 +508,12 @@ class TjaGenerator(Star):
             audio_path=chat_audio.path,
             don_sound_path=base_request.don_sound_path,
             ka_sound_path=base_request.ka_sound_path,
+            show_title=show_title,
+            difficulty_constant=effective_const,
+            pressure=analysis.bar_pressures[0],
+            bar_pressures=analysis.bar_pressures,
+            bar_bpms=analysis.bar_bpms,
+            video_fps=base_request.video_fps,
         )
         options = GenerationOptions.from_config(
             request_config,
@@ -488,6 +523,7 @@ class TjaGenerator(Star):
             bar_styles=analysis.bar_styles,
             bar_subdivisions=analysis.bar_subdivisions,
             bar_rhythm_roles=analysis.bar_rhythm_roles,
+            allowed_subdivisions=spec.allowed_subdivisions,
         )
         return chart, options
 

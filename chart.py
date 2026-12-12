@@ -12,6 +12,8 @@ DON_SOUND_FIELD = "don_sound"
 KA_SOUND_FIELD = "ka_sound"
 AUDIO_REFERENCE_PREFIX = f"files/{AUDIO_FILES_FIELD}/"
 DEFAULT_SOUND_EXTENSIONS = ("wav", "ogg", "mp3", "flac", "m4a")
+SUPPORTED_VIDEO_FPS = (60, 90, 120)
+DEFAULT_VIDEO_FPS = 60
 _LEGACY_SETTING = -1
 
 
@@ -208,6 +210,24 @@ def available_audio(data_dir: Path, extensions: list[str]) -> list[dict[str, str
     return available_files(data_dir, AUDIO_FILES_FIELD, extensions)
 
 
+def _configured_video_fps(config: Mapping) -> int:
+    raw = config.get("video_fps", DEFAULT_VIDEO_FPS)
+    if isinstance(raw, bool):
+        raise ChartConfigError("视频帧率请从 60、90、120 FPS 中选择。")
+    if isinstance(raw, str):
+        raw = raw.strip()
+        if not raw.isdigit():
+            raise ChartConfigError("视频帧率请从 60、90、120 FPS 中选择。")
+        value = int(raw)
+    elif isinstance(raw, int):
+        value = raw
+    else:
+        raise ChartConfigError("视频帧率请从 60、90、120 FPS 中选择。")
+    if value not in SUPPORTED_VIDEO_FPS:
+        raise ChartConfigError("视频帧率请从 60、90、120 FPS 中选择。")
+    return value
+
+
 @dataclass(frozen=True)
 class ChartRequest:
     mode: str
@@ -223,6 +243,12 @@ class ChartRequest:
     audio_path: Path | None = None
     don_sound_path: Path | None = None
     ka_sound_path: Path | None = None
+    show_title: bool = False
+    difficulty_constant: float | None = None
+    pressure: str = "mid"
+    bar_pressures: tuple[str, ...] | None = None
+    bar_bpms: tuple[float, ...] | None = None
+    video_fps: int = DEFAULT_VIDEO_FPS
 
     @property
     def measures(self) -> int:
@@ -261,6 +287,7 @@ class ChartRequest:
         render_video = config.get("render_video", False)
         if not isinstance(render_video, bool):
             raise ChartConfigError("请重新设置视频开关。")
+        video_fps = _configured_video_fps(config)
         audio_name, audio_path = "", None
         if mode == "audio":
             audio_name, audio_path = _uploaded_audio(
@@ -281,6 +308,14 @@ class ChartRequest:
             sound_extensions,
             "自定义咔音效",
         )
+        model = config.get("model")
+        model_map = model if isinstance(model, Mapping) else {}
+        raw_pressure = model_map.get("pressure", "mid")
+        pressure = raw_pressure if raw_pressure in ("low", "mid", "high") else "mid"
+        try:
+            const_val = configured_difficulty_constant(chart, model_map, parameters)
+        except ChartConfigError:
+            const_val = 0.0
         return cls(
             mode=mode,
             requirements=requirements.strip(),
@@ -295,6 +330,10 @@ class ChartRequest:
             audio_path=audio_path,
             don_sound_path=don_sound_path,
             ka_sound_path=ka_sound_path,
+            show_title=False,
+            difficulty_constant=const_val or None,
+            pressure=pressure,
+            video_fps=video_fps,
         )
 
     def blank_tja(self) -> str:

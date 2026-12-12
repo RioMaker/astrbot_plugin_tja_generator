@@ -3,24 +3,29 @@ from __future__ import annotations
 import subprocess
 import wave
 from bisect import bisect_right
-from math import ceil, cos, pi, sin
+from math import ceil, cos, floor, pi, sin
 from pathlib import Path
 from shutil import which
 from tempfile import TemporaryDirectory
 from threading import Lock
 from typing import TYPE_CHECKING, BinaryIO
 
-from .chart import BEATS_PER_MEASURE, ChartRequest
+from .chart import (
+    BEATS_PER_MEASURE,
+    DEFAULT_VIDEO_FPS,
+    SUPPORTED_VIDEO_FPS,
+    ChartRequest,
+)
 
 if TYPE_CHECKING:
     from PIL import Image, ImageFont
 
 WIDTH = 960
 HEIGHT = 540
-FPS = 30
+FPS = DEFAULT_VIDEO_FPS
 LEAD_IN = 1.5
 TAIL = 0.5
-MAX_VIDEO_BYTES = 24 * 1024 * 1024
+MAX_VIDEO_BYTES = 32 * 1024 * 1024
 MAX_HIT_SOUND_SECONDS = 2.0
 CUSTOM_HIT_PEAK = 0.92
 AUDIO_FORMATS = {
@@ -49,6 +54,16 @@ LANE_X = 226
 LANE_TOP = 205
 LANE_HEIGHT = 121
 PIXELS_PER_BAR = 700
+_PRESSURE_STYLE = {
+    "low": ("低", "#e8f6f5", "#2f9e95", "#1c6b64"),
+    "mid": ("中", "#fff4e2", "#df8a24", "#8a4b06"),
+    "high": ("高", "#fdebe8", "#d9483b", "#962319"),
+}
+_FPS_MAXRATE = {
+    60: ("2000k", "4000k"),
+    90: ("2600k", "5200k"),
+    120: ("3200k", "6400k"),
+}
 _render_lock = Lock()
 
 
@@ -75,7 +90,7 @@ def _fit_title(title: str, font: ImageFont.FreeTypeFont, width: int) -> str:
     return f"{text}…"
 
 
-def _note_sprites(disc: Image.Image) -> dict[str, Image.Image]:
+def _note_sprites(disc: Image.Image) -> dict[str, tuple[Image.Image, Image.Image]]:
     from PIL import Image, ImageDraw
 
     sprites = {}
@@ -93,16 +108,17 @@ def _note_sprites(disc: Image.Image) -> dict[str, Image.Image]:
             mark.ellipse((54, 54, 74, 74), fill="#fff4dc")
         else:
             mark.polygon(((64, 50), (78, 64), (64, 78), (50, 64)), fill="#effcff")
-        sprites[small] = note.resize((43, 43), Image.Resampling.LANCZOS)
-        sprites[big] = note.resize((59, 59), Image.Resampling.LANCZOS)
+        small_img = note.resize((43, 43), Image.Resampling.LANCZOS)
+        big_img = note.resize((59, 59), Image.Resampling.LANCZOS)
+        sprites[small] = (small_img.convert("RGB"), small_img.getchannel("A"))
+        sprites[big] = (big_img.convert("RGB"), big_img.getchannel("A"))
     return sprites
 
 
-def _white_layout(
+def _static_white_layout(
     chart: ChartRequest,
     title_font: ImageFont.FreeTypeFont,
     level_font: ImageFont.FreeTypeFont,
-    label_font: ImageFont.FreeTypeFont,
 ) -> Image.Image:
     from PIL import Image, ImageDraw, ImageOps
 
@@ -167,19 +183,74 @@ def _white_layout(
         stroke_fill="#713929",
         anchor="lm",
     )
-    draw.text(
-        (111, 285), f"{chart.bpm:g} BPM", font=label_font, fill="#582b2a", anchor="lm"
-    )
-    draw.text(
-        (WIDTH // 2, 427),
-        _fit_title(chart.title, title_font, WIDTH - 96),
-        font=title_font,
-        fill="#fffdf6",
-        stroke_width=5,
-        stroke_fill="#262026",
-        anchor="mm",
-    )
+
+    if chart.show_title and chart.title.strip():
+        draw.text(
+            (WIDTH // 2, 392),
+            _fit_title(chart.title.strip(), title_font, WIDTH - 96),
+            font=title_font,
+            fill="#fffdf6",
+            stroke_width=5,
+            stroke_fill="#262026",
+            anchor="mm",
+        )
     return background
+
+
+def _compose_dynamic_background(
+    static_bg: Image.Image,
+    *,
+    bpm: float,
+    constant: float | None,
+    pressure: str,
+    show_title: bool,
+    label_font: ImageFont.FreeTypeFont,
+    hud_font: ImageFont.FreeTypeFont,
+) -> Image.Image:
+    from PIL import ImageDraw
+
+    image = static_bg.copy()
+    draw = ImageDraw.Draw(image)
+    draw.text((111, 285), f"{bpm:g} BPM", font=label_font, fill="#582b2a", anchor="lm")
+
+    p_label, p_fill, p_outline, p_text = _PRESSURE_STYLE.get(
+        pressure, _PRESSURE_STYLE["mid"]
+    )
+    const_text = f"定数 {constant:g}" if constant is not None else "定数 自动"
+    pills = (
+        (f"当前 BPM  {bpm:g}", "#f4f2ef", "#b9b3aa", "#2b2528"),
+        (const_text, "#edf5fc", "#5690c4", "#1b4d78"),
+        (f"局部压力  {p_label}", p_fill, p_outline, p_text),
+    )
+
+    pad_x = 24 if not show_title else 20
+    pill_h = 56 if not show_title else 46
+    gap = 20
+    center_y = 434 if not show_title else 478
+    widths = [ceil(hud_font.getlength(text)) + 2 * pad_x for text, *_ in pills]
+    total_w = sum(widths) + gap * (len(pills) - 1)
+    cursor_x = (WIDTH - total_w) // 2
+    top_y = center_y - pill_h // 2
+    bottom_y = center_y + pill_h // 2
+
+    for (text, fill, outline, fg), width in zip(pills, widths):
+        draw.rounded_rectangle(
+            (cursor_x, top_y, cursor_x + width, bottom_y),
+            radius=pill_h // 2,
+            fill=fill,
+            outline=outline,
+            width=3,
+        )
+        draw.text(
+            (cursor_x + width // 2, center_y),
+            text,
+            font=hud_font,
+            fill=fg,
+            anchor="mm",
+        )
+        cursor_x += width + gap
+
+    return image.convert("RGB")
 
 
 def _notes_in_bars(bars: list[str], last_measure_beats: int) -> list[tuple[float, str]]:
@@ -195,50 +266,93 @@ def _notes_in_bars(bars: list[str], last_measure_beats: int) -> list[tuple[float
     return notes
 
 
+def _hit_circle_sprite() -> tuple[Image.Image, Image.Image]:
+    from PIL import Image, ImageDraw
+
+    size = 68
+    center = size // 2
+    ring = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(ring)
+    for radius, color, line_width in ((31, "#4d4e53", 2), (24, "#6b6b70", 3)):
+        draw.ellipse(
+            (center - radius, center - radius, center + radius, center + radius),
+            outline=color,
+            width=line_width,
+        )
+    return ring.convert("RGB"), ring.getchannel("A")
+
+
 def _write_frames(
-    stream: BinaryIO, chart: ChartRequest, bars: list[str], frame_count: int
+    stream: BinaryIO,
+    chart: ChartRequest,
+    bars: list[str],
+    frame_count: int,
+    *,
+    raw: bool = False,
+    fps: int | None = None,
 ) -> None:
     from PIL import Image, ImageDraw, ImageFont
 
+    render_fps = fps if fps is not None else chart.video_fps
     try:
         with Image.open(PLAY_ART / "disc.png") as source:
             disc = source.convert("RGBA")
-        title_font = ImageFont.truetype(str(TITLE_FONT), 51)
+        title_font = ImageFont.truetype(str(TITLE_FONT), 42)
         level_font = ImageFont.truetype(str(TITLE_FONT), 23)
         label_font = ImageFont.truetype(str(TITLE_FONT), 17)
-        background = _white_layout(chart, title_font, level_font, label_font)
+        hud_font = ImageFont.truetype(str(TITLE_FONT), 20 if chart.show_title else 24)
+        static_bg = _static_white_layout(chart, title_font, level_font)
     except OSError as exc:
         raise VideoRenderError("视频素材缺失或无法读取，请重新安装完整插件。") from exc
 
     sprites = _note_sprites(disc)
+    hit_ring_rgb, hit_ring_mask = _hit_circle_sprite()
+    ring_half = hit_ring_rgb.width // 2
+
     bar_length = 240 / chart.bpm
     notes = _notes_in_bars(bars, chart.last_measure_beats)
     positions = [position for position, _ in notes]
     bar_lines = [*range(len(bars)), chart.beats / BEATS_PER_MEASURE]
     hit_x, hit_y = 61, LANE_HEIGHT // 2
     lane_width = WIDTH - LANE_X
-    lane_base = Image.new("RGBA", (lane_width, LANE_HEIGHT), "#252629")
+    lane_base = Image.new("RGB", (lane_width, LANE_HEIGHT), "#252629")
     lane_edges = ImageDraw.Draw(lane_base)
     lane_edges.rectangle((0, 0, lane_width - 1, 16), fill="#292a2e")
     lane_edges.rectangle(
         (0, LANE_HEIGHT - 15, lane_width - 1, LANE_HEIGHT - 1), fill="#222327"
     )
 
+    measure_count = max(1, len(bars))
+    bar_pressures = chart.bar_pressures or (chart.pressure,) * measure_count
+    bar_bpms = chart.bar_bpms or (chart.bpm,) * measure_count
+    bg_cache: dict[tuple[float, float | None, str], Image.Image] = {}
+
     for frame in range(frame_count):
-        chart_position = (frame / FPS - LEAD_IN) / bar_length
-        image = background.copy()
+        chart_position = (frame / render_fps - LEAD_IN) / bar_length
+        bar_idx = min(max(0, floor(chart_position)), measure_count - 1)
+        cur_bpm = bar_bpms[min(bar_idx, len(bar_bpms) - 1)]
+        cur_pressure = bar_pressures[min(bar_idx, len(bar_pressures) - 1)]
+        cache_key = (cur_bpm, chart.difficulty_constant, cur_pressure)
+        bg_rgb = bg_cache.get(cache_key)
+        if bg_rgb is None:
+            bg_rgb = _compose_dynamic_background(
+                static_bg,
+                bpm=cur_bpm,
+                constant=chart.difficulty_constant,
+                pressure=cur_pressure,
+                show_title=chart.show_title,
+                label_font=label_font,
+                hud_font=hud_font,
+            )
+            bg_cache[cache_key] = bg_rgb
+
         lane = lane_base.copy()
         draw = ImageDraw.Draw(lane)
         for bar in bar_lines:
             x = round(hit_x + (bar - chart_position) * PIXELS_PER_BAR)
             if hit_x <= x < lane_width:
                 draw.line((x, 4, x, LANE_HEIGHT - 5), fill="#797a7c", width=2)
-        for radius, color, line_width in ((31, "#4d4e53", 2), (24, "#6b6b70", 3)):
-            draw.ellipse(
-                (hit_x - radius, hit_y - radius, hit_x + radius, hit_y + radius),
-                outline=color,
-                width=line_width,
-            )
+        lane.paste(hit_ring_rgb, (hit_x - ring_half, hit_y - ring_half), hit_ring_mask)
 
         played = bisect_right(positions, chart_position)
         visible_end = bisect_right(
@@ -247,11 +361,16 @@ def _write_frames(
         for index in range(visible_end - 1, played - 1, -1):
             position, kind = notes[index]
             x = round(hit_x + (position - chart_position) * PIXELS_PER_BAR)
-            sprite = sprites[kind]
-            radius = sprite.width // 2
-            lane.alpha_composite(sprite, (x - radius, hit_y - radius))
-        image.alpha_composite(lane, (LANE_X, LANE_TOP))
-        image.convert("RGB").save(stream, format="JPEG", quality=94, subsampling=0)
+            sprite_rgb, sprite_mask = sprites[kind]
+            radius = sprite_rgb.width // 2
+            lane.paste(sprite_rgb, (x - radius, hit_y - radius), sprite_mask)
+
+        image = bg_rgb.copy()
+        image.paste(lane, (LANE_X, LANE_TOP))
+        if raw:
+            stream.write(image.tobytes())
+        else:
+            image.save(stream, format="JPEG", quality=94, subsampling=0)
 
 
 def _load_hit_sample(
@@ -382,7 +501,9 @@ def _encode_command(
     output: Path,
     chart: ChartRequest,
     duration: float,
+    fps: int,
 ) -> list[str]:
+    maxrate, bufsize = _FPS_MAXRATE.get(fps, ("2000k", "4000k"))
     command = [
         encoder,
         "-nostdin",
@@ -390,11 +511,13 @@ def _encode_command(
         "-loglevel",
         "error",
         "-f",
-        "image2pipe",
-        "-framerate",
-        str(FPS),
-        "-c:v",
-        "mjpeg",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "-s",
+        f"{WIDTH}x{HEIGHT}",
+        "-r",
+        str(fps),
         "-i",
         "pipe:0",
         "-f",
@@ -424,9 +547,9 @@ def _encode_command(
         "-crf",
         "21",
         "-maxrate",
-        "1200k",
+        maxrate,
         "-bufsize",
-        "2400k",
+        bufsize,
         "-pix_fmt",
         "yuv420p",
         "-threads",
@@ -481,9 +604,10 @@ def _encode(
     bars: list[str],
     frame_count: int,
     duration: float,
+    fps: int,
 ) -> None:
-    command = _encode_command(encoder, hits, output, chart, duration)
-    timeout = max(40, ceil(duration * 3) + 30)
+    command = _encode_command(encoder, hits, output, chart, duration, fps)
+    timeout = max(45, ceil(duration * (fps / 15)) + 30)
     process = subprocess.Popen(
         command,
         stdin=subprocess.PIPE,
@@ -495,7 +619,7 @@ def _encode(
     write_error: BaseException | None = None
     try:
         try:
-            _write_frames(process.stdin, chart, bars, frame_count)
+            _write_frames(process.stdin, chart, bars, frame_count, raw=True, fps=fps)
         except BrokenPipeError as exc:
             write_error = exc
         finally:
@@ -524,16 +648,17 @@ def render_mp4(chart: ChartRequest, bars: list[str]) -> bytes:
     encoder = which("ffmpeg")
     if encoder is None:
         raise VideoRenderError("服务器找不到 FFmpeg。请安装后再生成 MP4。")
+    fps = chart.video_fps if chart.video_fps in SUPPORTED_VIDEO_FPS else FPS
     if not _render_lock.acquire(blocking=False):
         raise VideoRenderError("服务器正在生成另一份视频，请稍后重试。")
     try:
-        frame_count = ceil((LEAD_IN + chart.beats * 60 / chart.bpm + TAIL) * FPS)
-        duration = frame_count / FPS
+        frame_count = ceil((LEAD_IN + chart.beats * 60 / chart.bpm + TAIL) * fps)
+        duration = frame_count / fps
         with TemporaryDirectory(prefix="tja-preview-") as directory:
             output = Path(directory) / "preview.mp4"
             hits = Path(directory) / "hits.wav"
             _write_hit_track(hits, chart, bars, duration, encoder=encoder)
-            _encode(encoder, hits, output, chart, bars, frame_count, duration)
+            _encode(encoder, hits, output, chart, bars, frame_count, duration, fps)
             if not 0 < output.stat().st_size <= MAX_VIDEO_BYTES:
                 raise VideoRenderError("MP4 大小超出预览限制。")
             return output.read_bytes()

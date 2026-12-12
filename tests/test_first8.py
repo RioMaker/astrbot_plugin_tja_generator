@@ -208,3 +208,57 @@ class FirstEightTests(unittest.TestCase):
         self.assertEqual(len(first["bars"]), 8)
         self.assertTrue(any(len(bar) > 16 for bar in first["bars"]))
         self.assertGreater(len({len(bar) for bar in first["bars"]}), 1)
+
+    def test_difficulty_constant_monotonically_controls_whole_song_density(self):
+        bar_pressures = ("low",) * 4 + ("mid",) * 4 + ("high",) * 4
+        hit_counts = []
+        for constant in (3.0, 6.0, 8.5, 10.5):
+            self.config["chart"].update(
+                bpm=180.0, beats=48, difficulty_constant=constant
+            )
+            self.config["model"].update(
+                pressure="mid", style="complex", subdivision="auto", seed=17
+            )
+            chart = chart_module.ChartRequest.from_config(
+                self.config, ROOT, SCHEMA["audio_files"]["file_types"]
+            )
+            options = first8.GenerationOptions.from_config(
+                self.config,
+                chart,
+                allow_extended=True,
+                bar_pressures=bar_pressures,
+            )
+            result = self.model.generate(chart, options)
+            hit_counts.append(result["hits"])
+        self.assertLess(hit_counts[0], hit_counts[1])
+        self.assertLess(hit_counts[1], hit_counts[2])
+        self.assertLess(hit_counts[2], hit_counts[3])
+
+    def test_allowed_subdivisions_constrains_dense_notes_while_keeping_scatter_notes(
+        self,
+    ):
+        self.config["chart"].update(bpm=180.0, beats=32, difficulty_constant=9.8)
+        self.config["model"].update(
+            pressure="high", style="complex", subdivision="auto", seed=17
+        )
+        chart = chart_module.ChartRequest.from_config(
+            self.config, ROOT, SCHEMA["audio_files"]["file_types"]
+        )
+        # Allow 16th and 24th (+ scatter 4th/8th), forbidding 48th.
+        opt_16_24 = first8.GenerationOptions.from_config(
+            self.config, chart, allowed_subdivisions=(16, 24)
+        )
+        self.assertNotIn(48, opt_16_24.bar_subdivisions)
+        res_16_24 = self.model.generate(chart, opt_16_24)
+        for bar in res_16_24["bars"]:
+            self.assertNotEqual(len(bar), 48)
+            self.assertIn(len(bar), (1, 4, 8, 12, 16, 24))
+
+        # Allow only 16th (+ scatter 4th/8th), forbidding 12th/24th/48th.
+        opt_16_only = first8.GenerationOptions.from_config(
+            self.config, chart, allowed_subdivisions=(16,)
+        )
+        self.assertTrue(all(sub in (4, 8, 16) for sub in opt_16_only.bar_subdivisions))
+        res_16_only = self.model.generate(chart, opt_16_only)
+        for bar in res_16_only["bars"]:
+            self.assertIn(len(bar), (1, 4, 8, 16))

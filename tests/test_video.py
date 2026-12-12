@@ -215,3 +215,100 @@ class PreviewTests(unittest.TestCase):
             self.assertIn(b"avc1", clip)
             self.assertIn(b"mp4a", clip)
             self.assertNotIn(b"Versilian Community Sample Library", clip)
+
+    def test_dynamic_bottom_hud_hides_title_by_default_and_updates_by_progress(self):
+        from PIL import Image, ImageChops
+
+        def render_frame(chart_obj, frame_idx, total_frames=1, fps=60):
+            with BytesIO() as stream:
+                video._write_frames(
+                    stream,
+                    chart_obj,
+                    ["1020", "2010"],
+                    total_frames,
+                    raw=False,
+                    fps=fps,
+                )
+                data = stream.getvalue()
+            # Split concatenated JPEGs by SOI marker when total_frames > 1
+            parts = [b"\xff\xd8" + chunk for chunk in data.split(b"\xff\xd8")[1:]]
+            with Image.open(BytesIO(parts[frame_idx])) as rendered:
+                return rendered.convert("RGB")
+
+        # 1) Default hides custom title at y=365..410, while show_title=True renders it.
+        default_chart = replace(
+            self.chart,
+            beats=8,
+            title="超级炫酷自定义标题",
+            show_title=False,
+            difficulty_constant=8.0,
+            bar_pressures=("low", "high"),
+        )
+        titled_chart = replace(default_chart, show_title=True)
+        img_default = render_frame(default_chart, 0)
+        img_titled = render_frame(titled_chart, 0)
+        title_band = (180, 360, 780, 400)
+        default_diff = ImageChops.difference(
+            img_default.crop(title_band),
+            Image.new("RGB", (600, 40), "#fdfdfc"),
+        )
+        titled_diff = ImageChops.difference(
+            img_titled.crop(title_band),
+            Image.new("RGB", (600, 40), "#fdfdfc"),
+        )
+        # No title rendered when show_title=False (all pixels remain near white background).
+        self.assertLessEqual(
+            max(max(extrema) for extrema in default_diff.getextrema()), 4
+        )
+        # Custom title renders high-contrast text in the title band when show_title=True.
+        self.assertGreater(
+            max(max(extrema) for extrema in titled_diff.getextrema()), 100
+        )
+
+        # 2) Dynamic HUD updates when song progresses from bar 0 ("low") to bar 1 ("high").
+        # At 240 BPM, 1 bar = 1.0s; LEAD_IN = 1.5s -> bar 0 at t=1.6s, bar 1 at t=2.6s.
+        fps = 10
+        total_frames = 30
+        frame_bar0 = render_frame(default_chart, 16, total_frames=total_frames, fps=fps)
+        frame_bar1 = render_frame(default_chart, 26, total_frames=total_frames, fps=fps)
+        hud_band = (80, 395, 880, 475)
+        self.assertIsNotNone(
+            ImageChops.difference(
+                frame_bar0.crop(hud_band), frame_bar1.crop(hud_band)
+            ).getbbox()
+        )
+
+    @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")
+    def test_high_fps_60_and_120_export_valid_mp4(self):
+        ffprobe = which("ffprobe")
+        for target_fps in (60, 120):
+            with self.subTest(fps=target_fps):
+                chart = replace(self.chart, beats=8, video_fps=target_fps)
+                clip = video.render_mp4(chart, ["1020", "2010"])
+                self.assertEqual(clip[4:8], b"ftyp")
+                self.assertIn(b"avc1", clip)
+                if ffprobe:
+                    with tempfile.TemporaryDirectory() as directory:
+                        out = Path(directory) / f"fps_{target_fps}.mp4"
+                        out.write_bytes(clip)
+                        rate = subprocess.run(
+                            [
+                                ffprobe,
+                                "-v",
+                                "error",
+                                "-select_streams",
+                                "v:0",
+                                "-show_entries",
+                                "stream=r_frame_rate",
+                                "-of",
+                                "default=noprint_wrappers=1:nokey=1",
+                                str(out),
+                            ],
+                            capture_output=True,
+                            text=True,
+                            check=True,
+                            timeout=10,
+                        ).stdout.strip()
+                        num, _, den = rate.partition("/")
+                        actual_fps = float(num) / float(den or 1)
+                        self.assertAlmostEqual(actual_fps, target_fps, delta=0.5)
