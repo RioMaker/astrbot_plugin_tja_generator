@@ -74,8 +74,12 @@ def decode_mono_pcm(
             "error",
             "-protocol_whitelist",
             "file",
+            "-threads",
+            "1",
             "-i",
             str(audio_path),
+            "-map",
+            "0:a:0",
             "-vn",
             "-ac",
             "1",
@@ -175,7 +179,7 @@ def _stft_features(
 
     # Adaptive local-mean subtraction emphasizes percussive/rhythmic onsets.
     fps = sample_rate / _HOP
-    win = max(5, round(0.25 * fps) | 1)
+    win = min(frame_count, max(5, round(0.25 * fps) | 1))
     kernel = np.ones(win, dtype=np.float64) / win
     local_mean = np.convolve(raw_flux, kernel, mode="same")
     onset_env = np.maximum(0.0, raw_flux - 0.85 * local_mean)
@@ -244,7 +248,18 @@ def _estimate_bpm(onset_env: np.ndarray, fps: float, fallback_bpm: float) -> flo
         if abs(denom) > 1e-9:
             delta = max(-0.5, min(0.5, 0.5 * (y0 - y2) / denom))
             refined_lag += delta
-    return _fold_bpm_to_model_range(60.0 * fps / refined_lag)
+    coarse = _fold_bpm_to_model_range(60.0 * fps / refined_lag)
+    # A one-frame lag error accumulates across an entire track. Compare nearby
+    # integer tempos at successive beat multiples using the same autocorrelation.
+    candidates = np.arange(
+        max(MIN_MODEL_BPM, coarse - 3), min(MAX_MODEL_BPM, coarse + 3) + 1
+    )
+    count = min(32, int(len(centered) * candidates[0] / (120 * fps)))
+    if count < 8:
+        return coarse
+    lags = np.arange(1, count + 1) * (60 * fps / candidates[:, None])
+    scores = np.interp(lags, np.arange(len(acf)), acf).mean(axis=1)
+    return float(candidates[scores.argmax()]) if scores.max() > 0.04 else coarse
 
 
 def _estimate_offset_and_beats(
@@ -303,6 +318,12 @@ def _estimate_offset_and_beats(
             if score > best_score:
                 best_score = score
                 best_phase = phase
+        # Flux in frame i compares i to i-1. The onset lies in the rising
+        # part of its Hann window, later than the frame's start timestamp.
+        delay = (_N_FFT + _HOP) / (2 * _HOP * float(fps))
+        best_phase = (best_phase + delay) % beat_sec
+        if best_phase > beat_sec - 0.015:
+            best_phase = 0.0
 
     # Anchor first beat near active_start while staying aligned to best_phase.
     earliest = max(0.0, active_start - 0.15 * beat_sec)
@@ -319,6 +340,11 @@ def _estimate_offset_and_beats(
 
     remaining = max(beat_sec * 0.5, active_end - t0)
     beats = max(1, min(max_beats, math.ceil(remaining * bpm / 60.0 - 0.15)))
+    if len(active_indices):
+        # The phase search includes a short tail. Do not turn that padding into
+        # an extra empty beat (and potentially an extra section) at the end.
+        last_active = float(times[active_indices[-1]]) + _N_FFT / (_HOP * fps)
+        beats = min(beats, max(1, math.ceil((last_active - t0) / beat_sec)))
     return offset, beats, t0, active_end
 
 
@@ -546,7 +572,7 @@ def _analyze_sections_and_rhythms(
         end_t = start_t + bar_beats * beat_sec
         lo = max(0, math.floor(start_t * fps))
         hi = min(len(rms), max(lo + 1, math.ceil(end_t * fps)))
-        if lo >= len(rms):
+        if lo >= len(rms) or end_t <= 0:
             silent[bar] = True
             continue
         seg_rms = float(np.sqrt(np.mean(rms[lo:hi] ** 2)))
@@ -788,6 +814,8 @@ def analyze_pcm(
 ) -> AudioAnalysis:
     if sample_rate <= 0 or len(pcm) < max(1, int(sample_rate * 0.1)):
         raise AudioAnalysisError("音频过短或为空，无法生成谱面。")
+    if not np.isfinite(pcm).all():
+        raise AudioAnalysisError("音频包含无效采样，请更换音频。")
 
     duration = len(pcm) / sample_rate
     rms, onset_env, centroid, hf_ratio, times = _stft_features(pcm, sample_rate)
@@ -805,7 +833,7 @@ def analyze_pcm(
     )
     if fixed_offset is not None:
         offset = float(fixed_offset)
-        t0 = max(0.0, -offset)
+        t0 = -offset
     else:
         offset = est_offset
         t0 = est_t0
@@ -818,7 +846,7 @@ def analyze_pcm(
             centroid,
             hf_ratio,
             times,
-            t0,
+            t0 - (_N_FFT + _HOP) / (2 * sample_rate),
             beats,
             resolved_bpm,
             difficulty_constant,

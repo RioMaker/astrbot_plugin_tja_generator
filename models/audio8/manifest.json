@@ -1,0 +1,229 @@
+{
+  "run": "20261212-152124-audio8",
+  "opset": 17,
+  "weights_sha256": "0b6c39c94c53fbb14214fa336549546df581d0294425545591c5c54abe288094",
+  "versions": {
+    "torch": "2.11.0+cpu",
+    "onnx": "1.21.0",
+    "onnxruntime": "1.23.2",
+    "numpy": "2.2.4"
+  },
+  "source_sha256": {
+    "audio8.py": "40f7104a0b36878d379d3b70f090ba596c7410311fcccb7c6162b27fd015f4b5",
+    "audio_features.py": "89a8173362a1b648c5609cf2f12b0ce9080e75caa0de0aa94d195358f91f14c3",
+    "model.py": "04cc4a2ad1af8fe550ea7670317b9a454fdeed3be48d61000ae78e8c5d12c016",
+    "tja.py": "c7ab2d2d9eec24739c8d3b6edca4435b321d3050990cf7821ec9e051829411b9",
+    "train_audio8.py": "13acbb1d3bdc193e2d923e00ece7712566f8d23fdf0b4d07d71d6297de3cee58",
+    "generate_audio8.py": "1a93efc8d9c2c1de52bd4c032f0d8cb58ef46311a1cf55e9ba6cc6e213350f59",
+    "export_audio8.py": "94615eee936873cba124123c47ded990a5e0e5c337f114403df0d2df9af56e27"
+  },
+  "provider": "CPUExecutionProvider",
+  "placement": {
+    "file": "placement.onnx",
+    "sha256": "ec1ee13a451f10c6ca306ae305db0a0c627b4a4a6ba67f3aa0e388282fc299b2",
+    "bytes": 1214862,
+    "inputs": {
+      "frames": {
+        "type": "tensor(float)",
+        "shape": [
+          1,
+          384,
+          255
+        ]
+      },
+      "cond": {
+        "type": "tensor(float)",
+        "shape": [
+          1,
+          3
+        ]
+      }
+    },
+    "outputs": {
+      "logits": {
+        "type": "tensor(float)",
+        "shape": [
+          1,
+          384
+        ]
+      },
+      "contexts": {
+        "type": "tensor(float)",
+        "shape": [
+          1,
+          384,
+          24
+        ]
+      }
+    }
+  },
+  "color": {
+    "file": "color.onnx",
+    "sha256": "56341e0ded3648cbd514cd7f474b2615a47308b410d288906bd0ceca0751712e",
+    "bytes": 20950,
+    "inputs": {
+      "context": {
+        "type": "tensor(float)",
+        "shape": [
+          1,
+          24
+        ]
+      },
+      "history": {
+        "type": "tensor(int64)",
+        "shape": [
+          1,
+          4
+        ]
+      },
+      "gaps": {
+        "type": "tensor(int64)",
+        "shape": [
+          1,
+          4
+        ]
+      },
+      "difficulty": {
+        "type": "tensor(float)",
+        "shape": [
+          1,
+          1
+        ]
+      }
+    },
+    "outputs": {
+      "color_logits": {
+        "type": "tensor(float)",
+        "shape": [
+          1,
+          2
+        ]
+      }
+    }
+  },
+  "contract": {
+    "batch": 1,
+    "ticks": 384,
+    "ticks_per_quarter": 12,
+    "features": "audio_features.extract on whole song then audio8.features_at_ticks at t=start+tick*5/BPM. Interpolate 84 features and append a validity bit per offset, zero outside audio.",
+    "frame_offsets_seconds": [
+      -0.02,
+      0.0,
+      0.02
+    ],
+    "feature_fps": 100.22727272727273,
+    "cond": [
+      "(BPM-180)/60",
+      "1 if ura else 0",
+      "(constant-8)/2"
+    ],
+    "train_constants": [
+      2.9663,
+      11.1162
+    ],
+    "decode": "Sigmoid logits. Use center validity frames[0,:,169] and generate_audio8.select_hits. For each selected tick t pass contexts[:,t] and difficulty=cond[:,2:3].",
+    "history": "Previous four note IDs 1..4, oldest first, left-pad with 0. Gaps in ticks from each to t, capped at 13, pad with 13.",
+    "color_logits": [
+      "kat",
+      "big"
+    ],
+    "sampling": "Sigmoid on both logits. NumPy default_rng(seed).random((384,2)) per tick. Note ID = 1 + kat + 2*big."
+  },
+  "checks": {
+    "onnx_full_check": true,
+    "atol": 3e-05,
+    "rtol": 0.0001,
+    "max_abs_error": {
+      "logits": 4.76837158203125e-06,
+      "contexts": 2.86102294921875e-06,
+      "color_logits": 3.814697265625e-06
+    },
+    "calls": {
+      "placement": 640,
+      "color": 2500
+    },
+    "val": {
+      "windows": 631,
+      "songs": 102,
+      "color_history_checks": 1893
+    },
+    "sample_grids_exact": 9,
+    "samples": [
+      {
+        "sample": "Bunny-Girl",
+        "split": "val",
+        "generation_sha256": "ac95e0e1c8fdcc86850723cf2a001b689ba4a794e82297185244c17b50719287",
+        "checks": [
+          {
+            "target": 7.5,
+            "hits": 61,
+            "grid_match": true,
+            "tja_sha256": "046403095d1ec7e885a914a00b1a9be9fcc8a053fd08e3414accbdd03165d97b"
+          },
+          {
+            "target": 8.5,
+            "hits": 70,
+            "grid_match": true,
+            "tja_sha256": "189d9408c09471da0d7ffa289cde11483b77d0ccf74d4b234d0fa0c36f8009cc"
+          },
+          {
+            "target": 9.5,
+            "hits": 79,
+            "grid_match": true,
+            "tja_sha256": "0255a1cd5c63e26d1bdbf4ac1e745fa937090811ed13e618163ec7f7857adb7a"
+          }
+        ]
+      },
+      {
+        "sample": "KING",
+        "split": "val",
+        "generation_sha256": "2ff7ab08d550f0faca8d2cfb06c02aa68d1dcf18d08d2c606661b4514f9f1e5e",
+        "checks": [
+          {
+            "target": 7.5,
+            "hits": 62,
+            "grid_match": true,
+            "tja_sha256": "49fece99643f3f75131184e4efe6031c13878f44e54ee2dc41c4fb0bc04ae5cf"
+          },
+          {
+            "target": 8.5,
+            "hits": 68,
+            "grid_match": true,
+            "tja_sha256": "2e66aea8e04903387b239e667813adb582d0504f92c97a2d4e32bc9f051b7b5d"
+          },
+          {
+            "target": 9.5,
+            "hits": 75,
+            "grid_match": true,
+            "tja_sha256": "0df1c53605ea9962e1ea53d5387798da3026daa992d8ec7d3f64eac377ae87b9"
+          }
+        ]
+      },
+      {
+        "sample": "Ultraman-Ginga",
+        "split": "val",
+        "generation_sha256": "29461a8693dd02d45d1bbc635bc51e53cbe49bbe5b12230b676836c323c7d1ee",
+        "checks": [
+          {
+            "target": 7.5,
+            "hits": 56,
+            "grid_match": true,
+            "tja_sha256": "1f24bd7bb31c3d6d8cc19940cc6ce2be09a5b5f6360dc386742f5a46757183d1"
+          },
+          {
+            "target": 8.5,
+            "hits": 64,
+            "grid_match": true,
+            "tja_sha256": "bdc69f6e33514cc37bb025217c4261f081a63e95875c206ccbfea935cc27b697"
+          },
+          {
+            "target": 9.5,
+            "hits": 72,
+            "grid_match": true,
+            "tja_sha256": "1b0967a4b835a47868f2d700d3d877f03832d3b4373a7538e3623805cbdaf2b1"
+          }
+        ]
+      }
+    ]
+  }
+}

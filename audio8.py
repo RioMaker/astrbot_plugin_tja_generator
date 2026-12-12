@@ -1,0 +1,228 @@
+"""CPU inference for the 20261212 Audio8 placement and color graphs."""
+
+from __future__ import annotations
+
+import json
+import secrets
+from functools import cached_property
+
+import numpy as np
+
+from .audio_analysis import ANALYSIS_SAMPLE_RATE, AudioAnalysisError, decode_mono_pcm
+from .chart import BEATS_PER_MEASURE, ChartRequest, audio_difficulty_constant
+from .first8 import (
+    CELLS,
+    MODEL_DIR,
+    GenerationOptions,
+    _compact_dense_bar,
+    load_cpu_session,
+)
+
+ASSETS = MODEL_DIR / "audio8"
+HOP, N_FFT, MELS = 220, 1024, 80
+DIM = MELS + 4
+FPS = ANALYSIS_SAMPLE_RATE / HOP
+WINDOW = np.hanning(N_FFT).astype(np.float32)
+BARS = 8
+TICKS = BARS * CELLS
+TICKS_PER_BEAT = CELLS // BEATS_PER_MEASURE
+FRAME_OFFSETS = (-0.020, 0.0, 0.020)
+CENTER_VALID = 2 * DIM + 1
+HISTORY = 4
+MAX_GAP = 13
+
+
+def _filters() -> tuple[np.ndarray, np.ndarray]:
+    # Match audio_features.py from the training run, including unit-sum filters.
+    limits = np.geomspace(730.0, 11500.0, MELS + 2) - 700.0
+    bins = np.fft.rfftfreq(N_FFT, 1.0 / ANALYSIS_SAMPLE_RATE)[:, None]
+    left = (bins - limits[:-2]) / (limits[1:-1] - limits[:-2])
+    right = (limits[2:] - bins) / (limits[2:] - limits[1:-1])
+    weights = np.maximum(0.0, np.minimum(left, right))
+    return (weights / weights.sum(axis=0)).astype(np.float32), limits[1:-1]
+
+
+BANK, CENTERS = _filters()
+
+
+def features(pcm: np.ndarray) -> np.ndarray:
+    """Normalize log Mel, three onset bands and log RMS once per decoded track."""
+    x = np.asarray(pcm, dtype=np.float32)
+    if x.ndim != 1 or x.size < ANALYSIS_SAMPLE_RATE // 10 or not np.isfinite(x).all():
+        raise AudioAnalysisError("音频过短或采样无效，无法生成谱面。")
+    if np.max(np.abs(x)) < 1e-5:
+        raise AudioAnalysisError("音频为静音，请更换音频。")
+    padded = np.pad(x, (N_FFT // 2, N_FFT // 2 - 1))
+    frames = np.lib.stride_tricks.sliding_window_view(padded, N_FFT)[::HOP]
+    values = np.empty((len(frames), DIM), dtype=np.float32)
+    for i in range(0, len(frames), 1024):
+        f = frames[i : i + 1024]
+        spec = np.abs(np.fft.rfft(f * WINDOW, axis=1)).astype(np.float32, copy=False)
+        block = values[i : i + len(f)]
+        block[:, :MELS] = np.log1p(10.0 * (spec @ BANK))
+        block[:, -1] = 0.5 * np.log(1e-10 + np.mean(f * f, axis=1))
+    flux = np.maximum(0, np.diff(values[:, :MELS], axis=0))
+    cuts = np.searchsorted(CENTERS, [250, 2000])
+    values[0, MELS:-1] = 0
+    for j, band in enumerate(np.split(flux, cuts, axis=1)):
+        values[1:, MELS + j] = band.mean(axis=1)
+    values -= values.mean(axis=0, dtype=np.float64)
+    values /= np.maximum(values.std(axis=0, dtype=np.float64), 1e-4)
+    if not np.isfinite(values).all():
+        raise AudioAnalysisError("无法提取音频特征，请更换音频。")
+    # The training cache was rounded to float16 before interpolation.
+    return np.clip(values, -8, 8).astype(np.float16)
+
+
+def features_at_ticks(mel: np.ndarray, start: float, bpm: float) -> np.ndarray:
+    """Interpolate three 84-channel frames with one validity bit apiece."""
+    times = start + np.arange(TICKS) * (5.0 / bpm)
+    idx = (times[:, None] + np.asarray(FRAME_OFFSETS)) * FPS
+    valid = (idx >= 0) & (idx <= len(mel) - 1)
+    lo = np.clip(np.floor(idx), 0, len(mel) - 2).astype(np.int64)
+    frac = np.clip(idx - lo, 0, 1).astype(np.float32)[..., None]
+    result = (1 - frac) * mel[lo].astype(np.float32) + frac * mel[lo + 1].astype(
+        np.float32
+    )
+    result[~valid] = 0.0
+    return np.concatenate([result, valid[..., None]], axis=-1).reshape(1, TICKS, -1)
+
+
+def _sigmoid(logits: np.ndarray) -> np.ndarray:
+    return 1.0 / (1.0 + np.exp(-np.clip(logits, -80.0, 80.0)))
+
+
+def _grid_mask(
+    scores: np.ndarray,
+    grids: tuple[int, ...],
+    options: GenerationOptions,
+) -> np.ndarray:
+    """Keep fixed grids exact. Automatic triplet detection can miss straight beats."""
+    mask = np.zeros(len(scores), dtype=bool)
+    allow_straight = options.auto_sections and (
+        not options.allowed_subdivisions or 16 in options.allowed_subdivisions
+    )
+    for i, grid in enumerate(grids):
+        start = i * CELLS
+        stop = start + CELLS
+        stride = CELLS // grid
+        if allow_straight and grid in (12, 24):
+            bar = scores[start:stop]
+            if bar[::3].sum() > bar[::stride].sum():
+                stride = 3
+        mask[start:stop:stride] = True
+    return mask
+
+
+def _select_hits(probabilities: np.ndarray, eligible: np.ndarray) -> list[int]:
+    """Round the predicted mass on the allowed grid, then take the best locations."""
+    candidates = np.flatnonzero(eligible)
+    scores = probabilities[candidates]
+    budget = round(float(scores.sum()))
+    if budget <= 0:
+        return []
+    blocked = np.zeros_like(eligible)
+    hits = []
+    for tick in candidates[np.argsort(-scores, kind="stable")]:
+        if blocked[tick]:
+            continue
+        hits.append(int(tick))
+        # The mixed grid allows both straight and triplet hits, two ticks apart.
+        blocked[max(0, tick - 1) : tick + 2] = True
+        if len(hits) == budget:
+            break
+    return sorted(hits)
+
+
+class AudioEightModel:
+    @cached_property
+    def _runtime(self):
+        manifest = json.loads((ASSETS / "manifest.json").read_text("utf-8"))
+        placement = load_cpu_session(
+            ASSETS / "placement.onnx", manifest["placement"]["sha256"]
+        )
+        color = load_cpu_session(ASSETS / "color.onnx", manifest["color"]["sha256"])
+        return placement, color, manifest["run"]
+
+    def generate(self, chart: ChartRequest, options: GenerationOptions) -> dict:
+        if chart.audio_path is None:
+            raise AudioAnalysisError("音频模式需要一个参考音频。")
+        pcm = options.audio_pcm
+        if pcm is None:
+            pcm, _ = decode_mono_pcm(chart.audio_path)
+        mel = features(pcm)
+        placement, color, run = self._runtime
+        seed = secrets.randbits(32) if options.seed == -1 else options.seed
+        rng = np.random.default_rng(seed)
+        constant = audio_difficulty_constant(options.source_constant, chart.level)
+        cond = np.array(
+            [
+                [
+                    (chart.bpm - 180) / 60,
+                    float(chart.course == "Edit"),
+                    (constant - 8) / 2,
+                ]
+            ],
+            dtype=np.float32,
+        )
+        grids = options.bar_subdivisions or (options.subdivision,) * chart.measures
+        length = chart.beats * TICKS_PER_BEAT
+        notes = ["0"] * length
+        history = np.zeros((1, HISTORY), dtype=np.int64)
+        times = np.full((1, HISTORY), -MAX_GAP, dtype=np.int64)
+        for base in range(0, length, TICKS):
+            start = base * 5.0 / chart.bpm - chart.offset
+            frames = features_at_ticks(mel, start, chart.bpm)
+            n = min(TICKS, length - base)
+            eligible = frames[0, :n, CENTER_VALID] > 0
+            if times[0, -1] == base - 1:
+                eligible[0] = False
+            draws = rng.random((TICKS, 2))
+            if not eligible.any():
+                continue
+            logits, contexts = placement.run(None, {"frames": frames, "cond": cond})
+            probabilities = _sigmoid(logits[0, :n])
+            bar = base // CELLS
+            eligible &= _grid_mask(
+                probabilities * eligible, grids[bar : bar + BARS], options
+            )
+            hits = _select_hits(probabilities, eligible)
+            for tick in hits:
+                position = base + tick
+                (attributes,) = color.run(
+                    None,
+                    {
+                        "context": contexts[:, tick],
+                        "history": history,
+                        "gaps": np.minimum(position - times, MAX_GAP),
+                        "difficulty": cond[:, 2:3],
+                    },
+                )
+                kat, big = draws[tick] < _sigmoid(attributes[0])
+                note = 1 + int(kat) + 2 * int(big)
+                notes[position] = str(note)
+                history[0, :-1], times[0, :-1] = history[0, 1:], times[0, 1:]
+                history[0, -1], times[0, -1] = note, position
+
+        hits = length - notes.count("0")
+        if not hits:
+            raise AudioAnalysisError(
+                "所选拍段没有可用落点，请检查音频、BPM、偏移和总拍数。"
+            )
+        bars = []
+        for i in range(0, length, CELLS):
+            raw = "".join(notes[i : i + CELLS])
+            bars.append(
+                _compact_dense_bar(raw)
+                if options.bar_subdivisions
+                else raw[:: CELLS // options.subdivision]
+            )
+        return {
+            "tja": chart.render_tja(bars),
+            "bars": bars,
+            "model": run,
+            "seed": seed,
+            "beats": chart.beats,
+            "hits": hits,
+            "audio_name": chart.audio_name,
+        }

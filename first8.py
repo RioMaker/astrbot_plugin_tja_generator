@@ -4,10 +4,11 @@ import json
 import math
 import secrets
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
-from threading import Lock
+
+import numpy as np
 
 from .chart import (
     BEATS_PER_MEASURE,
@@ -16,6 +17,7 @@ from .chart import (
     ChartRequest,
     _integer,
     _number,
+    audio_difficulty_constant,
     configured_difficulty_constant,
 )
 
@@ -67,6 +69,19 @@ _PRESSURE_NPS_MULTIPLIER = {
     "high": 1.30,
 }
 MODEL_DIR = Path(__file__).resolve().parent / "models"
+
+
+def load_cpu_session(path: Path, sha256: str):
+    import onnxruntime as ort
+
+    weights = path.read_bytes()
+    if hashlib.sha256(weights).hexdigest() != sha256:
+        raise ValueError(f"ONNX asset checksum mismatch: {path.name}")
+    settings = ort.SessionOptions()
+    settings.intra_op_num_threads = 1
+    return ort.InferenceSession(
+        weights, sess_options=settings, providers=["CPUExecutionProvider"]
+    )
 
 
 def target_nps_for_constant(constant: float) -> float:
@@ -313,6 +328,8 @@ class GenerationOptions:
     allowed_subdivisions: tuple[int, ...] | None = None
     allow_extended: bool = False
     auto_sections: bool = False
+    # Reuse the decoded track from beat detection for Audio8 in this request only.
+    audio_pcm: np.ndarray | None = field(default=None, repr=False, compare=False)
 
     @classmethod
     def from_config(
@@ -375,6 +392,8 @@ class GenerationOptions:
         constant = configured_difficulty_constant(
             config.get("chart", {}), model, parameters
         )
+        if chart.mode == "audio":
+            constant = audio_difficulty_constant(constant, chart.level)
 
         auto_sections = False
         if (
@@ -435,40 +454,14 @@ class GenerationOptions:
         )
 
 
-class InferenceBusyError(RuntimeError):
-    """Another request is already using this model instance."""
-
-
 class FirstEightModel:
-    def __init__(self):
-        self._lock = Lock()
-
     @cached_property
     def _runtime(self):
-        import onnxruntime as ort
-
         metadata = json.loads((MODEL_DIR / "first8.json").read_text("utf-8"))
-        weights = (MODEL_DIR / "first8.onnx").read_bytes()
-        if hashlib.sha256(weights).hexdigest() != metadata["onnx_sha256"]:
-            raise ValueError("ONNX asset checksum mismatch")
-        session_options = ort.SessionOptions()
-        session_options.intra_op_num_threads = 1
-        session = ort.InferenceSession(
-            weights, sess_options=session_options, providers=["CPUExecutionProvider"]
-        )
+        session = load_cpu_session(MODEL_DIR / "first8.onnx", metadata["onnx_sha256"])
         return session, metadata
 
     def generate(self, chart: ChartRequest, options: GenerationOptions) -> dict:
-        if not self._lock.acquire(blocking=False):
-            raise InferenceBusyError("正在生成另一份谱面，请稍后再试。")
-        try:
-            return self._sample(chart, options)
-        finally:
-            self._lock.release()
-
-    def _sample(self, chart: ChartRequest, options: GenerationOptions) -> dict:
-        import numpy as np
-
         session, metadata = self._runtime
         seed = secrets.randbits(32) if options.seed == -1 else options.seed
         rng = np.random.default_rng(seed)

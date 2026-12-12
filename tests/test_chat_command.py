@@ -20,7 +20,12 @@ chat_audio = import_module(f"{ROOT.name}.chat_audio")
 
 
 def _write_test_wav(
-    path: Path, *, duration: float = 14.0, bpm: float = 180.0, sr: int = 16000
+    path: Path,
+    *,
+    duration: float = 14.0,
+    bpm: float = 180.0,
+    sr: int = 16000,
+    pulses_per_beat: int = 2,
 ) -> Path:
     beat_sec = 60.0 / bpm
     n = round(duration * sr)
@@ -30,15 +35,15 @@ def _write_test_wav(
     for beat in range(total_beats):
         # Quiet first half, intense second half so bar pressures vary.
         amp = 0.14 if beat < total_beats // 2 else 0.85
-        sub_count = 1 if beat < total_beats // 2 else 2
+        sub_count = 1 if beat < total_beats // 2 else pulses_per_beat
         for sub in range(sub_count):
             start = round((0.3 + (beat + sub / sub_count) * beat_sec) * sr)
             if start >= n:
                 continue
             length = min(int(sr * 0.05), n - start)
             t = np.arange(length) / sr
-            sig = np.sin(2 * math.pi * (180 + 140 * (sub_count - 1)) * t)
-            if sub_count == 2:
+            sig = np.sin(2 * math.pi * (180 if sub_count == 1 else 320) * t)
+            if sub_count > 1:
                 sig = sig + 0.5 * rng.standard_normal(length)
             pcm[start : start + length] += (amp * sig * np.exp(-t * 45)).astype(
                 np.float32
@@ -554,6 +559,48 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         self.config = _FakeConfig(cfg, SCHEMA)
         self.plugin = self.main_mod.TjaGenerator(self.context, self.config)
 
+    def test_page_uses_audio8_with_manual_timing_and_both_grid_modes(self):
+        folder = self.data_dir / "files" / "audio_files"
+        folder.mkdir(parents=True)
+        _write_test_wav(folder / "pulse.wav", duration=6.0)
+        settings = {
+            "input_mode": "audio",
+            "audio_files": ["files/audio_files/pulse.wav"],
+            "chart": {"bpm": 180.0, "beats": 13, "offset": -0.3},
+        }
+        for grid in ("16", "auto"):
+            with self.subTest(grid=grid):
+                settings["model"] = {"subdivision": grid}
+                with patch.object(
+                    self.main_mod.request,
+                    "json",
+                    AsyncMock(return_value={"settings": settings}),
+                    create=True,
+                ):
+                    result = asyncio.run(self.plugin.generate())
+                self.assertEqual(result["model"], "20261212-152124-audio8")
+                self.assertIn("WAVE:pulse.wav\nOFFSET:-0.3\n", result["tja"])
+                self.assertIn("#MEASURE 1/4", result["tja"])
+                self.assertGreater(result["hits"], 0)
+                self.assertNotIn("bars", result)
+        self.assertEqual(self.config["input_mode"], "parameters")
+
+    def test_page_does_not_fall_back_to_first8_for_invalid_audio(self):
+        folder = self.data_dir / "files" / "audio_files"
+        folder.mkdir(parents=True)
+        (folder / "bad.wav").write_bytes(b"invalid audio")
+        settings = {"input_mode": "audio", "audio_files": ["files/audio_files/bad.wav"]}
+        with patch.object(
+            self.main_mod.request,
+            "json",
+            AsyncMock(return_value={"settings": settings}),
+            create=True,
+        ):
+            result = asyncio.run(self.plugin.generate())
+        self.assertEqual(result["status"], 400)
+        self.assertIn("音频", result["error"])
+        self.assertNotIn("tja", result)
+
     @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")
     def test_cmd_tja_without_audio_uses_config_defaults_and_sends_only_mp4(self):
         event = _FakeEvent("/tja 180")
@@ -581,10 +628,11 @@ class TjaCommandIntegrationTests(unittest.TestCase):
     def test_cmd_tja_with_quoted_audio_auto_extends_and_applies_rating_and_sections(
         self,
     ):
-        # Even if user config previously fixed subdivision to 16, quoted audio breaks past 16th per section.
+        # The second half really has six attacks per beat. Let the audio drive
+        # the 24th notes even when the saved parameter-only grid is 16.
         self.config["model"]["subdivision"] = "16"
         wav_path = _write_test_wav(
-            self.data_dir / "long_clip.wav", duration=14.0, bpm=180.0
+            self.data_dir / "long_clip.wav", duration=14.0, bpm=180.0, pulses_per_beat=6
         )
         event = _FakeEvent(
             "/tja 180 9.6 里",
@@ -604,6 +652,7 @@ class TjaCommandIntegrationTests(unittest.TestCase):
             captured["chart"] = chart
             captured["options"] = options
             res = orig_generate(chart, options)
+            captured["model"] = res["model"]
             captured["bars"] = res["bars"]
             return res
 
@@ -622,6 +671,7 @@ class TjaCommandIntegrationTests(unittest.TestCase):
 
         chart = captured["chart"]
         options = captured["options"]
+        self.assertEqual(captured["model"], "20261212-152124-audio8")
         self.assertEqual(chart.mode, "audio")
         self.assertEqual(chart.bpm, 180.0)
         self.assertEqual(chart.course, "Edit")
@@ -637,6 +687,9 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         self.assertGreater(max(options.bar_subdivisions), 16)
         self.assertGreater(len(set(options.bar_rhythm_roles)), 1)
         self.assertTrue(any(len(bar) > 16 for bar in captured["bars"]))
+        self.assertTrue(
+            any(note != "0" for bar in captured["bars"][8:] for note in bar)
+        )
         self.assertFalse(chart.show_title)
 
     @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")

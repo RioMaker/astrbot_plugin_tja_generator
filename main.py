@@ -20,13 +20,19 @@ from astrbot.api.web import (
     stream_response,
 )
 
-from .audio_analysis import AudioAnalysisError, analyze_audio
+from .audio_analysis import (
+    ANALYSIS_SAMPLE_RATE,
+    AudioAnalysisError,
+    analyze_pcm,
+    decode_mono_pcm,
+)
 from .chart import (
     AUDIO_FILES_FIELD,
     DON_SOUND_FIELD,
     KA_SOUND_FIELD,
     ChartConfigError,
     ChartRequest,
+    audio_difficulty_constant,
     audio_filename,
     available_files,
     configured_difficulty_constant,
@@ -43,7 +49,8 @@ from .chat_audio import (
     extract_command_args,
     parse_tja_command,
 )
-from .first8 import FirstEightModel, GenerationOptions, InferenceBusyError
+from .first8 import GenerationOptions
+from .generator import ChartGenerator, InferenceBusyError
 from .page_config import apply_page_settings, page_defaults, visible_schema
 from .video import VideoRenderError, render_mp4
 
@@ -123,7 +130,7 @@ class TjaGenerator(Star):
         if migrate_generation_settings(config):
             config.save_config()
         self.data_dir = StarTools.get_data_dir(PLUGIN_NAME)
-        self.model = FirstEightModel()
+        self.model = ChartGenerator()
         self.page_schema = visible_schema(config.schema)
         self.audio_extensions = config.schema[AUDIO_FILES_FIELD]["file_types"]
         self.file_extensions = {
@@ -313,33 +320,30 @@ class TjaGenerator(Star):
     ) -> GenerationOptions:
         options = GenerationOptions.from_config(config, chart, parameters=parameters)
         if (
-            options.auto_sections
-            and chart.mode == "audio"
-            and chart.audio_path is not None
+            not options.auto_sections
+            or chart.mode != "audio"
+            or chart.audio_path is None
         ):
-            try:
-                analysis = analyze_audio(
-                    chart.audio_path,
-                    bpm=chart.bpm,
-                    difficulty_constant=options.source_constant,
-                    fixed_beats=chart.beats,
-                    fixed_offset=chart.offset,
-                )
-            except AudioAnalysisError:
-                logger.warning(
-                    "参考音频段落分析失败，回退为默认多段落规划", exc_info=True
-                )
-            else:
-                return GenerationOptions.from_config(
-                    config,
-                    chart,
-                    parameters=parameters,
-                    bar_pressures=analysis.bar_pressures,
-                    bar_styles=analysis.bar_styles,
-                    bar_subdivisions=analysis.bar_subdivisions,
-                    bar_rhythm_roles=analysis.bar_rhythm_roles,
-                )
-        return options
+            return options
+        pcm, truncated = decode_mono_pcm(chart.audio_path)
+        analysis = analyze_pcm(
+            pcm,
+            ANALYSIS_SAMPLE_RATE,
+            bpm=chart.bpm,
+            difficulty_constant=options.source_constant,
+            fixed_beats=chart.beats,
+            fixed_offset=chart.offset,
+            truncated=truncated,
+        )
+        return replace(
+            options,
+            audio_pcm=pcm,
+            bar_pressures=analysis.bar_pressures,
+            bar_styles=analysis.bar_styles,
+            bar_subdivisions=analysis.bar_subdivisions,
+            bar_rhythm_roles=analysis.bar_rhythm_roles,
+            subdivision=max(analysis.bar_subdivisions),
+        )
 
     async def generate(self):
         try:
@@ -353,7 +357,7 @@ class TjaGenerator(Star):
                 self._build_page_options, config, chart, parameters
             )
             result = await asyncio.to_thread(self.model.generate, chart, options)
-        except ChartConfigError as exc:
+        except (ChartConfigError, AudioAnalysisError) as exc:
             return error_response(str(exc))
         except InferenceBusyError as exc:
             return error_response(str(exc), status_code=409)
@@ -448,7 +452,7 @@ class TjaGenerator(Star):
             )
             return chart, options
 
-        # Audio-driven chat generation: auto-detect BPM, beat grid, length, style, and section rhythms.
+        # Detect the clock and section grids on the same audio that Audio8 will use.
         raw_default_bpm = chart_cfg.get("bpm", 160.0)
         fallback_bpm = (
             float(raw_default_bpm)
@@ -457,21 +461,17 @@ class TjaGenerator(Star):
             and 120.0 <= float(raw_default_bpm) <= 240.0
             else 160.0
         )
-        try:
-            configured_const = configured_difficulty_constant(chart_cfg, model_cfg)
-        except ChartConfigError:
-            configured_const = 0.0
-        effective_const = (
-            spec.difficulty_constant
-            if spec.difficulty_constant is not None
-            else (configured_const or None)
+        effective_const = audio_difficulty_constant(
+            configured_difficulty_constant(chart_cfg, model_cfg), chart_cfg.get("level")
         )
-
-        analysis = analyze_audio(
-            chat_audio.path,
+        pcm, truncated = decode_mono_pcm(chat_audio.path)
+        analysis = analyze_pcm(
+            pcm,
+            ANALYSIS_SAMPLE_RATE,
             bpm=spec.bpm,
             default_bpm=fallback_bpm,
             difficulty_constant=effective_const,
+            truncated=truncated,
         )
         chart_cfg["bpm"] = analysis.bpm
         chart_cfg["offset"] = analysis.offset
@@ -494,26 +494,16 @@ class TjaGenerator(Star):
         base_request = ChartRequest.from_config(
             request_config, self.data_dir, self.audio_extensions
         )
-        chart = ChartRequest(
+        chart = replace(
+            base_request,
             mode="audio",
-            requirements=base_request.requirements,
-            title=base_request.title,
-            course=base_request.course,
-            level=base_request.level,
-            bpm=base_request.bpm,
-            offset=base_request.offset,
-            beats=base_request.beats,
             audio_name=chat_audio.name,
-            render_video=True,
             audio_path=chat_audio.path,
-            don_sound_path=base_request.don_sound_path,
-            ka_sound_path=base_request.ka_sound_path,
             show_title=show_title,
             difficulty_constant=effective_const,
             pressure=analysis.bar_pressures[0],
             bar_pressures=analysis.bar_pressures,
             bar_bpms=analysis.bar_bpms,
-            video_fps=base_request.video_fps,
         )
         options = GenerationOptions.from_config(
             request_config,
@@ -525,7 +515,7 @@ class TjaGenerator(Star):
             bar_rhythm_roles=analysis.bar_rhythm_roles,
             allowed_subdivisions=spec.allowed_subdivisions,
         )
-        return chart, options
+        return chart, replace(options, audio_pcm=pcm)
 
     async def _send_video(
         self, event: AstrMessageEvent, video_path: Path, video_bytes: bytes
@@ -556,6 +546,7 @@ class TjaGenerator(Star):
                     self._build_chat_request, spec, chat_audio
                 )
                 result = await asyncio.to_thread(self.model.generate, chart, options)
+                del options  # Release decoded audio before encoding the full video.
                 video_bytes = await asyncio.to_thread(render_mp4, chart, result["bars"])
                 video_path = await asyncio.to_thread(
                     _save_chat_video, self.data_dir, video_bytes

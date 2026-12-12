@@ -34,7 +34,7 @@
     "description": "参考音频",
     "default": [],
     "file_types": ["ogg", "wav", "mp3", "flac", "m4a"],
-    "hint": "音频模式将所选文件名写入 TJA 的 WAVE。拍速和偏移使用下方手动填写的值。"
+    "hint": "音频模式使用 Audio8 按音乐配谱，最多分析前 180 秒。生成页使用手填的 BPM 和 OFFSET，群聊引用音频时自动判拍。"
   },
   "don_sound": {
     "type": "file",
@@ -73,7 +73,7 @@
         "type": "float",
         "description": "难度系数（定数）",
         "default": -1.0,
-        "hint": "填 0 表示不指定，或填写 2.0～11.1 引导模型采样。"
+        "hint": "可填 2.0～11.1。填 0 时，音频模式按星级取定数（最低 2.0），纯参数模式不指定定数。"
       },
       "course": {
         "type": "string",
@@ -97,7 +97,7 @@
         "type": "float",
         "description": "音频偏移（秒）",
         "default": 0.0,
-        "hint": "直接写入 TJA 的 OFFSET 字段，可填写负数。"
+        "hint": "音频模式按 OFFSET 对齐落点。首拍在音频开始后 0.41 秒时填 -0.41。"
       },
       "measures": {
         "type": "int",
@@ -117,11 +117,11 @@
         "options": ["low", "mid", "high"],
         "labels": ["低", "中", "高"],
         "default": "mid",
-        "hint": "按每秒击打数控制片段的密度倾向。"
+        "hint": "仅纯参数模式使用。按每秒击打数控制片段的密度倾向。"
       },
       "style": {
         "type": "string",
-        "description": "配色倾向",
+        "description": "配色倾向（仅纯参数）",
         "options": ["stamina", "complex"],
         "labels": ["偏体力（较少换色）", "偏复合（较多换色）"],
         "default": "complex"
@@ -158,7 +158,7 @@
   },
   "sampling": {
     "type": "object",
-    "description": "高级采样参数",
+    "description": "高级采样参数（仅纯参数）",
     "items": {
       "temperature": {
         "type": "float",

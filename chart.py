@@ -75,6 +75,11 @@ def configured_difficulty_constant(
     return constant
 
 
+def audio_difficulty_constant(constant: float | None, level: object) -> float:
+    """Audio8 always needs a numeric condition, including for a zero setting."""
+    return constant or float(max(2, _integer(level, "星级", 1, 10)))
+
+
 def migrate_generation_settings(config: Mapping) -> bool:
     chart = config.get("chart")
     if not isinstance(chart, dict):

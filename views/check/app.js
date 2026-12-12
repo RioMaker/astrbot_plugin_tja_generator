@@ -19,14 +19,13 @@ const status = document.getElementById("status");
 
 const pageHints = {
   input_mode: "",
-  audio_files: "音频模式下使用所选文件，BPM 和偏移由谱面参数指定。",
+  audio_files: "Audio8 根据音乐配谱，最多分析前 180 秒。请填准 BPM 和偏移。",
   don_sound: "留空使用内置默认咚音效；可在插件设置中保存为全局默认。",
   ka_sound: "留空使用内置默认咔音效；可在插件设置中保存为全局默认。",
   requirements: "制谱备注。模型使用页面上的结构化参数。",
   "chart.course": "模型生成支持鬼谱和里谱。",
   "chart.bpm": "模型生成支持 120～240 BPM。",
   "chart.beats": "每小节 4 拍。模型生成 1～32 拍，空白模板最长 1024 拍。",
-  "chart.difficulty_constant": "填 0 表示不指定，或填 2.0～11.1。",
 };
 
 const fileFieldConfig = {
@@ -200,8 +199,13 @@ function renderSettings(data) {
 
   const inputMode = form.elements.namedItem("input_mode");
   const audioField = source.querySelector('[data-setting="audio_files"]');
+  const parameterFields = models.querySelectorAll(
+    '[data-setting="model.pressure"], [data-setting="model.style"], .advanced-panel'
+  );
   const updateAudioVisibility = () => {
-    audioField.hidden = inputMode.value !== "audio";
+    const audio = inputMode.value === "audio";
+    audioField.hidden = !audio;
+    for (const field of parameterFields) field.hidden = audio;
   };
   inputMode.addEventListener("change", updateAudioVisibility);
   updateAudioVisibility();
@@ -310,7 +314,8 @@ form.addEventListener("submit", async (event) => {
   await runAction(settings.render_video ? "正在生成谱面和 MP4…" : "正在生成谱面…", async () => {
     generated = await bridge.apiPost("generate", { settings });
     showPreview("生成的 TJA", generated.tja);
-    generationDetails.textContent = generated.beats + " 拍 · " + generated.hits + " 打 · 种子 " + generated.seed;
+    const modelName = generated.model.endsWith("-audio8") ? "Audio8" : "First8";
+    generationDetails.textContent = modelName + " · " + generated.beats + " 拍 · " + generated.hits + " 打 · 种子 " + generated.seed;
     generationDetails.title = "模型 " + generated.model;
     generationDetails.hidden = false;
     downloadGeneratedButton.hidden = false;

@@ -46,7 +46,7 @@ def _render_pulse_track(
 class AudioAnalysisTests(unittest.TestCase):
     def test_detects_bpm_from_periodic_pulses(self):
         sr = audio_analysis.ANALYSIS_SAMPLE_RATE
-        for target_bpm in (150.0, 180.0):
+        for target_bpm in (150.0, 160.0, 166.0, 180.0, 185.0):
             with self.subTest(target_bpm=target_bpm):
                 beat_sec = 60.0 / target_bpm
                 events = [
@@ -58,7 +58,8 @@ class AudioAnalysisTests(unittest.TestCase):
                 )
                 result = audio_analysis.analyze_pcm(pcm, sr, bpm=None)
                 self.assertTrue(result.bpm_detected)
-                self.assertAlmostEqual(result.bpm, target_bpm, delta=2.0)
+                self.assertEqual(result.bpm, target_bpm)
+                self.assertAlmostEqual(result.offset, -0.2, delta=0.015)
 
     def test_aligns_offset_and_extends_beats_for_long_audio(self):
         sr = audio_analysis.ANALYSIS_SAMPLE_RATE
