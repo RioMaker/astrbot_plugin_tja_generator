@@ -262,3 +262,108 @@ class FirstEightTests(unittest.TestCase):
         res_16_only = self.model.generate(chart, opt_16_only)
         for bar in res_16_only["bars"]:
             self.assertIn(len(bar), (1, 4, 8, 16))
+
+    def test_avoids_long_monotone_eighth_loops_and_preserves_breathing_zones(self):
+        def _measure_phrasing(bars: list[str]) -> tuple[int, int, int, int]:
+            dense_parts = []
+            for bar in bars:
+                if bar == "0":
+                    dense_parts.append("0" * first8.CELLS)
+                else:
+                    stride = first8.CELLS // len(bar)
+                    dense_parts.append("".join(ch + "0" * (stride - 1) for ch in bar))
+            dense = "".join(dense_parts)
+            nonzero = [idx for idx, ch in enumerate(dense) if ch != "0"]
+            gaps = [nonzero[i + 1] - nonzero[i] for i in range(len(nonzero) - 1)]
+            cur_tight = max_tight = 0
+            cur_norest = max_norest = 0
+            cur_eighth = max_eighth = 0
+            for gap in gaps:
+                cur_tight = cur_tight + gap if gap < 6 else 0
+                max_tight = max(max_tight, cur_tight)
+                cur_norest = cur_norest + gap if gap < 9 else 0
+                max_norest = max(max_norest, cur_norest)
+                cur_eighth = cur_eighth + 1 if gap == 6 else 0
+                max_eighth = max(max_eighth, cur_eighth)
+            rest_zones = sum(1 for gap in gaps if gap >= 9)
+            return max_tight, max_norest, max_eighth, rest_zones
+
+        for seed in (17, 42, 77):
+            with self.subTest(case="const_8_auto", seed=seed):
+                self.config["chart"].update(
+                    bpm=170.0, beats=64, difficulty_constant=8.0
+                )
+                self.config["model"].update(
+                    pressure="mid", style="complex", subdivision="auto", seed=seed
+                )
+                chart = chart_module.ChartRequest.from_config(
+                    self.config, ROOT, SCHEMA["audio_files"]["file_types"]
+                )
+                options = first8.GenerationOptions.from_config(
+                    self.config, chart, allow_extended=True
+                )
+                res = self.model.generate(chart, options)
+                max_tight, max_norest, max_eighth, rest_zones = _measure_phrasing(
+                    res["bars"]
+                )
+                self.assertLessEqual(max_eighth, 7)
+                self.assertLessEqual(max_tight, 48)
+                self.assertLessEqual(max_norest, 78)
+                self.assertGreaterEqual(rest_zones, 10)
+
+            with self.subTest(case="const_8_audio_16_24", seed=seed):
+                self.config["chart"].update(
+                    bpm=170.0, beats=64, difficulty_constant=8.0
+                )
+                self.config["model"].update(
+                    pressure="mid", style="complex", subdivision="auto", seed=seed
+                )
+                chart = chart_module.ChartRequest.from_config(
+                    self.config, ROOT, SCHEMA["audio_files"]["file_types"]
+                )
+                options = first8.GenerationOptions.from_config(
+                    self.config,
+                    chart,
+                    allow_extended=True,
+                    bar_pressures=("low",) * 4
+                    + ("mid",) * 4
+                    + ("high",) * 4
+                    + ("mid",) * 4,
+                    bar_subdivisions=(16,) * 4 + (16,) * 4 + (24,) * 4 + (16,) * 4,
+                    bar_rhythm_roles=("straight",) * 4
+                    + ("straight",) * 4
+                    + ("stream24",) * 4
+                    + ("straight",) * 4,
+                    allowed_subdivisions=(16, 24),
+                )
+                res = self.model.generate(chart, options)
+                max_tight, max_norest, max_eighth, rest_zones = _measure_phrasing(
+                    res["bars"]
+                )
+                self.assertLessEqual(max_eighth, 7)
+                self.assertLessEqual(max_norest, 78)
+                self.assertGreaterEqual(rest_zones, 10)
+                for bar in res["bars"]:
+                    self.assertNotEqual(len(bar), 48)
+
+            with self.subTest(case="const_10_auto", seed=seed):
+                self.config["chart"].update(
+                    bpm=180.0, beats=64, difficulty_constant=10.0
+                )
+                self.config["model"].update(
+                    pressure="mid", style="complex", subdivision="auto", seed=seed
+                )
+                chart = chart_module.ChartRequest.from_config(
+                    self.config, ROOT, SCHEMA["audio_files"]["file_types"]
+                )
+                options = first8.GenerationOptions.from_config(
+                    self.config, chart, allow_extended=True
+                )
+                res = self.model.generate(chart, options)
+                max_tight, max_norest, max_eighth, rest_zones = _measure_phrasing(
+                    res["bars"]
+                )
+                self.assertLessEqual(max_eighth, 7)
+                self.assertLessEqual(max_tight, 72)
+                self.assertLessEqual(max_norest, 120)
+                self.assertGreaterEqual(rest_zones, 5)

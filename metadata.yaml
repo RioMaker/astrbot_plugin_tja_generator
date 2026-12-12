@@ -1,7 +1,7 @@
 name: astrbot_plugin_tja_generator
 display_name: 太鼓谱面生成器
 desc: 支持管理面板与 QQ 群 /tja 指令生成太鼓谱面，可引用群内语音/音频自动配谱、自定义咚咔音效并导出 MP4 预览。
-version: "0.5.0"
+version: "0.5.1"
 author: Rio
 repo: ""
 astrbot_version: ">=4.29.4,<5"

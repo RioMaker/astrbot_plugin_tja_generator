@@ -470,9 +470,13 @@ def _choose_section_rhythm(
             return "stream24"
         return "straight"
 
-    # Calm / gentle low-energy section: eighth-note groove.
+    # Calm / gentle low-energy section:
+    # Only lock to 8th grid at lower constants (< 6.0); for 6.0+ keep 16th grid
+    # with low pressure so the model writes musical 16th triplets + rests instead of 8th ox loops.
     if pressure == "low":
-        if s16_score < max(e_score, q_score) * 0.58 or const <= 5.5:
+        if const < 4.5:
+            return "eighth"
+        if const < 6.0 and s16_score < max(e_score, q_score) * 0.45:
             return "eighth"
         return "straight"
 
@@ -673,13 +677,27 @@ def _analyze_sections_and_rhythms(
             sec_pressure = "low"
         elif dynamic_sections:
             if sec_energy < low_cut:
-                sec_pressure = "low"
+                tier = 0
             elif sec_energy >= high_cut and sec_rms >= p90_rms * 0.52:
-                sec_pressure = "high"
+                tier = 2
             else:
-                sec_pressure = "mid"
+                tier = 1
+            # Calibrate section pressure against the global difficulty constant so the
+            # native Transformer model carries most of the song-wide difficulty naturally.
+            if const < 5.0:
+                sec_pressure = "mid" if tier == 2 else "low"
+            elif const < 6.8:
+                sec_pressure = "low" if tier == 0 else "mid"
+            elif const >= 9.4:
+                sec_pressure = "mid" if tier == 0 else "high"
+            else:
+                sec_pressure = ("low", "mid", "high")[tier]
         else:
-            if global_intensity < 0.42:
+            if const < 5.0:
+                sec_pressure = "low"
+            elif const >= 9.6:
+                sec_pressure = "high"
+            elif global_intensity < 0.42:
                 sec_pressure = "low"
             elif global_intensity >= 0.78:
                 sec_pressure = "high"

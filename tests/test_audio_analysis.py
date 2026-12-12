@@ -259,3 +259,37 @@ class AudioAnalysisTests(unittest.TestCase):
         result = first8.FirstEightModel().generate(chart, options)
         self.assertTrue(any(len(bar) > 16 for bar in result["bars"]))
         self.assertGreater(len({len(bar) for bar in result["bars"]}), 1)
+
+    def test_const_8_low_pressure_section_keeps_sixteenth_grid_instead_of_eighth_lock(
+        self,
+    ):
+        sr = audio_analysis.ANALYSIS_SAMPLE_RATE
+        bpm = 170.0
+        beat_sec = 60.0 / bpm
+        events: list[tuple[float, float, float, float]] = []
+        # Bars 0..3: gentle quarter/eighth intro (low energy, non-silent)
+        for beat in range(16):
+            events.append((beat * beat_sec, 0.22, 160.0, 0.05))
+            if beat % 2 == 0:
+                events.append(((beat + 0.5) * beat_sec, 0.16, 170.0, 0.04))
+        # Bars 4..11: energetic verse & chorus
+        for beat in range(16, 48):
+            for sub in (0.0, 0.25, 0.5, 0.75):
+                events.append(
+                    (
+                        (beat + sub) * beat_sec,
+                        0.85 if beat >= 32 else 0.55,
+                        280.0,
+                        0.45 if beat >= 32 else 0.20,
+                    )
+                )
+
+        pcm = _render_pulse_track(sr=sr, duration=48 * beat_sec + 0.1, events=events)
+        at_8 = audio_analysis.analyze_pcm(pcm, sr, bpm=bpm, difficulty_constant=8.0)
+        self.assertIn("low", at_8.bar_pressures[:4])
+        # At difficulty 8.0, low-pressure intro should stay on 16th grid rather than locking to 8th.
+        self.assertTrue(all(sub >= 16 for sub in at_8.bar_subdivisions[:4]))
+        self.assertNotIn("eighth", at_8.bar_rhythm_roles[:4])
+
+        at_4 = audio_analysis.analyze_pcm(pcm, sr, bpm=bpm, difficulty_constant=4.0)
+        self.assertTrue(all(sub <= 8 for sub in at_4.bar_subdivisions[:4]))

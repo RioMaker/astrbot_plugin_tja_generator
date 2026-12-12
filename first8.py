@@ -53,18 +53,18 @@ _VALID_COMPACT_STRIDES = (12, 6, 4, 3, 2, 1)
 _CONSTANT_NPS_ANCHORS = (
     (2.0, 1.8),
     (4.0, 2.7),
-    (6.0, 3.9),
-    (7.0, 4.7),
-    (8.0, 5.6),
-    (9.0, 6.7),
-    (10.0, 8.0),
-    (10.8, 9.2),
-    (11.1, 9.8),
+    (6.0, 3.8),
+    (7.0, 4.5),
+    (8.0, 5.2),
+    (9.0, 6.2),
+    (10.0, 7.3),
+    (10.8, 8.3),
+    (11.1, 8.8),
 )
 _PRESSURE_NPS_MULTIPLIER = {
-    "low": 0.72,
+    "low": 0.65,
     "mid": 1.0,
-    "high": 1.28,
+    "high": 1.30,
 }
 MODEL_DIR = Path(__file__).resolve().parent / "models"
 
@@ -80,16 +80,34 @@ def target_nps_for_constant(constant: float) -> float:
     return _CONSTANT_NPS_ANCHORS[-1][1]
 
 
-def _max_dense_run_for_constant(constant: float) -> int:
-    if constant < 4.5:
-        return 2
+def _max_tight_cells_for_constant(constant: float | None) -> int:
+    """Max continuous tight-stream span (inter-note gaps < 6 cells) before a brief breath."""
+    if constant is None:
+        return 48
+    if constant < 5.0:
+        return 12
+    if constant < 6.5:
+        return 18
+    if constant < 8.0:
+        return 24
+    if constant < 9.2:
+        return 36
+    if constant < 10.2:
+        return 48
+    return 72
+
+
+def _max_no_rest_cells_for_constant(constant: float | None) -> int:
+    """Max continuous span without a clear phrase rest (gap >= 9 cells = 3/4 beat)."""
+    if constant is None:
+        return 72
     if constant < 6.0:
-        return 3
-    if constant < 7.5:
-        return 5
-    if constant < 9.0:
-        return 9
-    return 999
+        return 36
+    if constant < 8.5:
+        return 54
+    if constant < 9.8:
+        return 72
+    return 96
 
 
 def constrain_subdivision_and_role(
@@ -168,19 +186,19 @@ def plan_parameter_sections(
             "eighth",
             "eighth" if pressure == "low" else "straight",
         )
-    elif const < 6.5:
+    elif const < 6.0:
         intro_role, body_role, bridge_role, climax_role = (
             "eighth",
             "straight",
-            "triplet" if const >= 5.5 else "eighth",
+            "triplet" if const >= 5.5 else "straight",
             "straight",
         )
     elif const < 8.5:
         intro_role, body_role, bridge_role, climax_role = (
-            "eighth" if pressure == "low" else "straight",
+            "straight",
             "straight",
             "triplet",
-            "stream24" if pressure != "low" else "straight",
+            "stream24" if (const >= 7.2 and pressure != "low") else "straight",
         )
     else:
         intro_role, body_role, bridge_role, climax_role = (
@@ -189,6 +207,37 @@ def plan_parameter_sections(
             "stream24",
             "mixed48",
         )
+
+    def _section_pressure(tier: int) -> str:
+        # Calibrate section pressure against difficulty constant so the native
+        # Transformer carries most of the song-wide difficulty with natural phrasing.
+        if source_constant is None:
+            if tier == 0:
+                return "low" if pressure != "high" else "mid"
+            if tier == 1:
+                return pressure
+            return "high" if pressure != "low" else "mid"
+        if const < 5.0:
+            if tier == 2 and pressure != "low":
+                return "mid"
+            return "low"
+        if const < 6.8:
+            if tier == 0:
+                return "low"
+            if tier == 2 and pressure == "high":
+                return "high"
+            return "mid"
+        if const < 9.4:
+            if tier == 0:
+                return "low" if pressure != "high" else "mid"
+            if tier == 1:
+                return pressure
+            return "high" if pressure != "low" else "mid"
+        if tier == 0:
+            return "mid"
+        if tier == 1:
+            return "high" if pressure != "low" else "mid"
+        return "high"
 
     bar_pressures: list[str] = []
     bar_styles: list[str] = []
@@ -200,30 +249,23 @@ def plan_parameter_sections(
         subdiv, role = constrain_subdivision_and_role(
             _ROLE_SUBDIVISION[role], role, allowed_subdivisions
         )
-        return (pressure,), (style,), (subdiv,), (role,)
+        return (_section_pressure(1),), (style,), (subdiv,), (role,)
 
     for bar in range(measures):
         frac = bar / max(1, measures - 1)
         if measures <= 3:
             if bar == 0:
-                p, s, role = (
-                    ("low" if pressure == "mid" else pressure),
-                    style,
-                    intro_role,
-                )
+                p, s, role = _section_pressure(0), style, intro_role
             else:
-                p, s, role = pressure, style, climax_role
+                p, s, role = _section_pressure(2), style, climax_role
         elif frac < 0.25:
-            p = "low" if pressure != "high" else "mid"
-            s, role = style, intro_role
+            p, s, role = _section_pressure(0), style, intro_role
         elif frac < 0.55:
-            p, s, role = pressure, style, body_role
+            p, s, role = _section_pressure(1), style, body_role
         elif frac < 0.78:
-            p = "mid" if pressure == "low" else pressure
-            s, role = alt_style, bridge_role
+            p, s, role = _section_pressure(1), alt_style, bridge_role
         else:
-            p = "high" if pressure != "low" else "mid"
-            s, role = style, climax_role
+            p, s, role = _section_pressure(2), style, climax_role
         subdiv, role = constrain_subdivision_and_role(
             _ROLE_SUBDIVISION[role], role, allowed_subdivisions
         )
@@ -462,9 +504,8 @@ class FirstEightModel:
         is_off16_single = (digits[:, 0] == 0) & (
             (digits[:, 1] != 0) | (digits[:, 2] != 0)
         )
-        fine_tokens = {
-            int(tok) for tok in seen[is_24_pair | is_48_burst | is_off16_single]
-        }
+        pair_24_tokens = {int(tok) for tok in seen[is_24_pair]}
+        burst_48_tokens = {int(tok) for tok in seen[is_48_burst]}
 
         if options.bar_subdivisions:
             step_strides = np.array(
@@ -490,30 +531,50 @@ class FirstEightModel:
             if 24 not in allowed_set and 48 not in allowed_set:
                 allowed[:, is_24_pair] = False
 
-        # Global difficulty-constant controller: keeps whole-song density and stream length faithful to constant.
+        # Global difficulty-constant controller: keeps whole-song density faithful
+        # while respecting the trained model's natural phrasing and breathing zones.
         song_target_nps = (
             target_nps_for_constant(constant) if constant is not None else None
         )
-        max_dense_run = (
-            _max_dense_run_for_constant(constant) if constant is not None else 999
-        )
+        max_tight_cells = _max_tight_cells_for_constant(constant)
+        max_no_rest_cells = _max_no_rest_cells_for_constant(constant)
         step_seconds = 15.0 / chart.bpm
+        temp = options.temperature
         bias_scale = max(
-            0.45, min(1.1, 0.35 + (constant if constant is not None else 7.5) * 0.065)
+            0.45, min(1.05, 0.35 + (constant if constant is not None else 7.5) * 0.065)
         )
+        zero_seen_mask = seen == 0
+        nonzero_seen_mask = ~zero_seen_mask
 
-        # Precompute per-step expected hit budget so the controller tracks song-wide constant accurately.
+        def _logsumexp_t(arr: np.ndarray) -> float:
+            scaled = arr / temp
+            peak = float(scaled.max())
+            return temp * (peak + math.log(float(np.exp(scaled - peak).sum())))
+
+        # Precompute normalized per-step hit budget so song-wide average matches
+        # song_target_nps without over-filling high-pressure bars into zero-rest walls.
         step_expected_hits = np.zeros(steps, dtype=np.float64)
         if song_target_nps is not None:
+            raw_weights = np.array(
+                [
+                    _PRESSURE_NPS_MULTIPLIER[
+                        options.bar_pressures[
+                            min(s_idx // STEPS_PER_BAR, len(options.bar_pressures) - 1)
+                        ]
+                        if options.bar_pressures
+                        else options.pressure
+                    ]
+                    for s_idx in range(steps)
+                ],
+                dtype=np.float64,
+            )
+            mean_weight = float(raw_weights.mean()) if len(raw_weights) else 1.0
+            norm_weights = raw_weights / max(mean_weight, 1e-6)
+            max_step_hits = 0.78 if constant is not None and constant >= 10.0 else 0.70
             for s_idx in range(steps):
-                b_idx = s_idx // STEPS_PER_BAR
-                p_name = (
-                    options.bar_pressures[min(b_idx, len(options.bar_pressures) - 1)]
-                    if options.bar_pressures
-                    else options.pressure
-                )
-                step_expected_hits[s_idx] = (
-                    song_target_nps * _PRESSURE_NPS_MULTIPLIER[p_name] * step_seconds
+                step_expected_hits[s_idx] = min(
+                    max_step_hits,
+                    song_target_nps * norm_weights[s_idx] * step_seconds,
                 )
 
         last_playable = np.flatnonzero(allowed[:, seen != 0].any(axis=1))[-1]
@@ -526,7 +587,10 @@ class FirstEightModel:
         actual_hits_total = 0.0
         expected_hits_total = 0.0
         last_note_cell = -999
-        dense_run = 0
+        tight_stream_cells = 0
+        no_rest_cells = 0
+        need_phrase_rest = False
+        monotone_eighth_count = 0
 
         for step, mask in enumerate(allowed):
             if step >= WINDOW_STEPS:
@@ -557,37 +621,153 @@ class FirstEightModel:
                     if options.bar_styles
                     else options.style
                 )
+                bar_subdiv = (
+                    options.bar_subdivisions[
+                        min(bar_idx, len(options.bar_subdivisions) - 1)
+                    ]
+                    if options.bar_subdivisions
+                    else options.subdivision
+                )
+                role = (
+                    options.bar_rhythm_roles[
+                        min(bar_idx, len(options.bar_rhythm_roles) - 1)
+                    ]
+                    if options.bar_rhythm_roles
+                    else None
+                )
                 features = features_table[(p_name, s_name)]
                 (logits,) = session.run(
                     ["logits"],
                     {"tokens": window[:, : local_step + 1], "features": features},
                 )
+                all_seen_logits = logits[0, seen].astype(np.float64)
                 raw_scores = logits[0, candidates].astype(np.float64)
+                zero_mask = candidates == 0
+                note_mask = ~zero_mask
+                has_zero = bool(zero_mask.any())
+                has_note_cand = bool(note_mask.any())
 
+                raw_zero_logit = float(all_seen_logits[zero_seen_mask][0])
+                raw_note_mass = _logsumexp_t(all_seen_logits[nonzero_seen_mask])
+                model_rest_margin = raw_zero_logit - raw_note_mass
+
+                # Precompute density error before rhythm shaping so fine bursts respect budget.
                 density_err = 0.0
                 if song_target_nps is not None:
                     win_lo = max(0, step - STEPS_PER_BAR)
                     recent_actual = float(step_actual_hits[win_lo:step].sum())
                     recent_expected = float(step_expected_hits[win_lo : step + 1].sum())
                     global_err = (actual_hits_total - expected_hits_total) / max(
-                        3.0, expected_hits_total * 0.22
+                        4.0, expected_hits_total * 0.25
                     )
                     local_err = (recent_actual - recent_expected) / max(
-                        1.5, recent_expected * 0.45
+                        2.0, recent_expected * 0.50
                     )
-                    density_err = 0.65 * global_err + 0.35 * local_err
+                    density_err = 0.70 * global_err + 0.30 * local_err
 
-                    rest_bias = max(-4.2, min(5.5, density_err * 2.8))
-                    zero_mask = candidates == 0
-                    if zero_mask.any():
+                # 1. Mass-preserving section rhythm guidance:
+                # Shapes note-type preferences (12th/24th/48th) AND redirects masked
+                # 16th-note mass onto allowed triplet/24th slots WITHOUT ever inflating
+                # total note probability above what the Transformer natively intended.
+                if (
+                    role in ("triplet", "stream24", "mixed48")
+                    and has_zero
+                    and has_note_cand
+                ):
+                    recent_slice = generated[max(0, step - STEPS_PER_BAR) : step]
+                    in_24_groove = any(
+                        int(tok) in pair_24_tokens for tok in recent_slice
+                    )
+                    in_48_groove = any(
+                        int(tok) in burst_48_tokens for tok in recent_slice
+                    )
+                    budget_damp = (
+                        max(0.45, 1.0 - max(0.0, density_err) * 0.45)
+                        if song_target_nps is not None
+                        else 1.0
+                    )
+                    eff_scale = bias_scale * budget_damp
+
+                    if role == "stream24" and (constant is None or constant >= 5.5):
+                        pair_boost = 2.0 if in_24_groove else 3.8
+                        off_boost = 1.0 if in_24_groove else 1.8
+                        raw_scores[is_24_pair[candidate_indices]] += (
+                            pair_boost * eff_scale
+                        )
+                        raw_scores[is_off16_single[candidate_indices]] += (
+                            off_boost * eff_scale
+                        )
+                    elif role == "mixed48" and (constant is None or constant >= 6.5):
+                        pair_boost = 1.8 if in_24_groove else 3.6
+                        off_boost = 1.0 if in_24_groove else 1.6
+                        burst_boost = 2.0 if in_48_groove else 4.2
+                        raw_scores[is_24_pair[candidate_indices]] += (
+                            pair_boost * eff_scale
+                        )
+                        raw_scores[is_off16_single[candidate_indices]] += (
+                            off_boost * eff_scale
+                        )
+                        raw_scores[is_48_burst[candidate_indices]] += (
+                            burst_boost * eff_scale
+                        )
+
+                    shaped_note_mass = _logsumexp_t(raw_scores[note_mask])
+                    if shaped_note_mass > raw_note_mass:
+                        raw_scores[note_mask] -= shaped_note_mass - raw_note_mass
+                    elif role in ("triplet", "stream24"):
+                        # When 16th offbeats (cell 3/9) are masked out by stride 4 or 2,
+                        # redirect the Transformer's intended note mass onto the allowed
+                        # triplet/24th slot (cell 4/8/10) while keeping rests untouched.
+                        target_mass = raw_note_mass - (
+                            0.35 if role == "triplet" else 0.15
+                        )
+                        if shaped_note_mass < target_mass:
+                            raw_scores[note_mask] += target_mass - shaped_note_mass
+
+                elapsed = step * 3 - last_note_cell if last_note_cell >= 0 else 999
+                cur_tight = 0 if elapsed >= 6 else (tight_stream_cells + elapsed)
+                cur_no_rest = 0 if elapsed >= 9 else (no_rest_cells + elapsed)
+                if elapsed >= 9:
+                    need_phrase_rest = False
+
+                # 2. Rest-preserving whole-song difficulty controller:
+                # Positive rest_bias smoothly thins over-dense low-constant charts.
+                # Negative rest_bias NEVER crushes a fresh phrase rest (elapsed < 9),
+                # but once a clear rest (>= 9 cells) has already happened, it can gently
+                # launch the next phrase so the song never stalls in sparse droughts.
+                if song_target_nps is not None:
+                    if density_err >= 0.0:
+                        rest_bias = min(5.0, density_err * 2.6)
+                    elif elapsed >= 9 and not need_phrase_rest:
+                        rest_bias = max(-3.2, density_err * 2.6)
+                    else:
+                        rest_bias = (
+                            0.0
+                            if model_rest_margin >= 0.45
+                            else max(-1.3, density_err * 1.6)
+                        )
+                    if has_zero:
                         raw_scores[zero_mask] += rest_bias
                     if density_err > 0.25:
                         multi_mask = token_note_counts[candidate_indices] >= 2
                         if multi_mask.any():
                             raw_scores[multi_mask] -= min(4.0, density_err * 2.2)
 
-                    # Softly cap consecutive tight-stream runs at lower difficulty constants.
-                    if dense_run >= max_dense_run and zero_mask.any():
+                # 3. Phrase breathing guard: prevents ultra-long walls with zero rest zones.
+                if has_zero and step != last_playable:
+                    if need_phrase_rest:
+                        raw_scores[zero_mask] += 9.0
+                    elif cur_no_rest >= max_no_rest_cells and (
+                        step % 8 in (5, 6)
+                        or (cur_no_rest >= max_no_rest_cells + 12 and step % 2 == 1)
+                    ):
+                        need_phrase_rest = True
+                        raw_scores[zero_mask] += 9.0
+                    elif cur_tight >= max_tight_cells and (
+                        step % 2 == 1 or cur_tight >= max_tight_cells + 12
+                    ):
+                        boost = 9.0 if cur_tight >= max_tight_cells + 12 else 6.5
+                        raw_scores[zero_mask] += boost
                         step_base = step * 3
                         for local_i, cand_idx in enumerate(candidate_indices):
                             if candidates[local_i] == 0:
@@ -595,56 +775,30 @@ class FirstEightModel:
                             first_offset = next(
                                 (o for o in range(3) if digits[cand_idx, o] != 0), 0
                             )
-                            if step_base + first_offset - last_note_cell <= 3:
-                                raw_scores[local_i] -= 6.0
+                            if step_base + first_offset - last_note_cell < 6:
+                                raw_scores[local_i] -= 4.5
 
-                # Apply section rhythm guidance only when constant and density budget allow it.
-                if options.bar_rhythm_roles and (
-                    constant is None or (constant >= 5.5 and density_err < 0.85)
+                # 4. Anti-monotone 8th-note loop guard: breaks tedious multi-beat ox loops.
+                if (
+                    monotone_eighth_count >= 5
+                    and not need_phrase_rest
+                    and has_zero
+                    and has_note_cand
+                    and step != last_playable
                 ):
-                    role = options.bar_rhythm_roles[
-                        min(bar_idx, len(options.bar_rhythm_roles) - 1)
-                    ]
-                    if role in ("triplet", "stream24", "mixed48"):
-                        recent_slice = generated[max(0, step - STEPS_PER_BAR) : step]
-                        in_fine_groove = any(
-                            int(tok) in fine_tokens for tok in recent_slice
+                    if (
+                        step % 2 == 1
+                        and bar_subdiv >= 16
+                        and density_err <= 0.45
+                        and cur_tight < max_tight_cells
+                    ):
+                        raw_scores[note_mask] += 2.6
+                    elif step % 2 == 0 and monotone_eighth_count >= 6:
+                        raw_scores[zero_mask] += (
+                            7.0 if monotone_eighth_count >= 8 else 4.5
                         )
-                        budget_damp = (
-                            max(0.35, 1.0 - max(0.0, density_err) * 0.6)
-                            if song_target_nps is not None
-                            else 1.0
-                        )
-                        eff_scale = bias_scale * budget_damp
-                        if role == "triplet":
-                            boost = 3.0 if in_fine_groove else 4.5
-                            raw_scores[is_off16_single[candidate_indices]] += (
-                                boost * eff_scale
-                            )
-                        elif role == "stream24":
-                            pair_boost = 1.8 if in_fine_groove else 3.2
-                            off_boost = 1.3 if in_fine_groove else 2.3
-                            raw_scores[is_24_pair[candidate_indices]] += (
-                                pair_boost * eff_scale
-                            )
-                            raw_scores[is_off16_single[candidate_indices]] += (
-                                off_boost * eff_scale
-                            )
-                        elif role == "mixed48":
-                            pair_boost = 1.4 if in_fine_groove else 3.5
-                            off_boost = 0.8 if in_fine_groove else 2.0
-                            burst_boost = 1.5 if in_fine_groove else 3.6
-                            raw_scores[is_24_pair[candidate_indices]] += (
-                                pair_boost * eff_scale
-                            )
-                            raw_scores[is_off16_single[candidate_indices]] += (
-                                off_boost * eff_scale
-                            )
-                            raw_scores[is_48_burst[candidate_indices]] += (
-                                burst_boost * eff_scale
-                            )
 
-                scores = raw_scores / options.temperature
+                scores = raw_scores / temp
                 if 0 < options.top_k < len(candidates) or options.top_p < 1.0:
                     order = np.argsort(-scores, kind="stable")
                     if options.top_k:
@@ -666,10 +820,20 @@ class FirstEightModel:
             for offset, digit in enumerate((d0, d1, d2)):
                 if digit != 0:
                     cell = step * 3 + offset
-                    if cell - last_note_cell <= 3:
-                        dense_run += 1
+                    gap = cell - last_note_cell if last_note_cell >= 0 else 999
+                    if gap < 6:
+                        tight_stream_cells += gap
                     else:
-                        dense_run = 1
+                        tight_stream_cells = 0
+                    if gap < 9:
+                        no_rest_cells += gap
+                    else:
+                        no_rest_cells = 0
+                        need_phrase_rest = False
+                    if gap == 6:
+                        monotone_eighth_count += 1
+                    else:
+                        monotone_eighth_count = 0
                     last_note_cell = cell
                     hits_here += 1
             step_actual_hits[step] = hits_here
