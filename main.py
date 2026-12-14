@@ -614,6 +614,32 @@ class TjaGenerator(Star):
             or spec.temperature is not None,
         )
 
+    async def _generate_chat(
+        self, event: AstrMessageEvent, chart: ChartRequest, options: GenerationOptions
+    ) -> dict:
+        loop = asyncio.get_running_loop()
+        notice = None
+
+        async def send_notice() -> None:
+            try:
+                message = MessageChain([Comp.Plain("已开始生成谱面视频，请稍候。")])
+                await asyncio.wait_for(event.send(message), timeout=5)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("发送谱面生成提示失败，继续制谱：%r", exc)
+
+        def on_start() -> None:
+            # The inference thread holds the model lock. Send on the event loop.
+            nonlocal notice
+            notice = asyncio.run_coroutine_threadsafe(send_notice(), loop)
+
+        try:
+            return await asyncio.to_thread(
+                self.model.generate, chart, options, on_start=on_start
+            )
+        finally:
+            if notice is not None:
+                await asyncio.wrap_future(notice)
+
     async def _send_video(
         self, event: AstrMessageEvent, video_path: Path, video_bytes: bytes
     ) -> None:
@@ -642,7 +668,7 @@ class TjaGenerator(Star):
                 chart, options = await asyncio.to_thread(
                     self._build_chat_request, spec, chat_audio
                 )
-                result = await asyncio.to_thread(self.model.generate, chart, options)
+                result = await self._generate_chat(event, chart, options)
                 del options  # Release decoded audio before encoding the full video.
                 render_chart = replace(
                     chart,

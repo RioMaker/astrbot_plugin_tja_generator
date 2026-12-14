@@ -2,6 +2,7 @@
 
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Lock
@@ -102,21 +103,32 @@ class ChartGenerator:
         finally:
             self._lock.release()
 
-    def generate(self, chart: ChartRequest, options: GenerationOptions) -> dict:
+    def generate(
+        self,
+        chart: ChartRequest,
+        options: GenerationOptions,
+        *,
+        on_start: Callable[[], None] | None = None,
+    ) -> dict:
         if not self._lock.acquire(blocking=False):
             raise InferenceBusyError("正在生成另一份谱面，请稍后再试。")
         try:
-            if chart.mode != "audio":
-                return self._parameters.generate(chart, options)
-            if (
-                options.expected_version is not None
-                and options.expected_version != self._audio.release.id
-            ):
-                raise InferenceBusyError("Audio8 版本已变更，请刷新模型版本后再生成。")
-            if options.require_audio_controls and not self._audio.release.palette:
-                raise ChartConfigError(
-                    "当前 Audio8 R1 不支持指定配色，请去掉风格和温度后重试。"
-                )
-            return self._audio.generate(chart, options)
+            model: FirstEightModel | AudioEightModel = self._parameters
+            if chart.mode == "audio":
+                if (
+                    options.expected_version is not None
+                    and options.expected_version != self._audio.release.id
+                ):
+                    raise InferenceBusyError(
+                        "Audio8 版本已变更，请刷新模型版本后再生成。"
+                    )
+                if options.require_audio_controls and not self._audio.release.palette:
+                    raise ChartConfigError(
+                        "当前 Audio8 R1 不支持指定配色，请去掉风格和温度后重试。"
+                    )
+                model = self._audio
+            if on_start is not None:
+                on_start()
+            return model.generate(chart, options)
         finally:
             self._lock.release()

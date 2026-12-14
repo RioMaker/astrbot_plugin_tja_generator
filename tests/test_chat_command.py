@@ -10,6 +10,7 @@ import wave
 from importlib import import_module
 from pathlib import Path
 from shutil import which
+from threading import Event
 from unittest.mock import AsyncMock, patch
 
 import numpy as np
@@ -698,28 +699,78 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         self.assertIn("音频", result["error"])
         self.assertNotIn("tja", result)
 
-    @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")
-    def test_cmd_tja_without_audio_uses_config_defaults_and_sends_only_mp4(self):
-        event = _FakeEvent("/tja 180")
-
+    def _run_command(self, event):
         async def run():
-            yielded = []
-            async for item in self.plugin.cmd_tja(event):
-                yielded.append(item)
-            return yielded
+            return [item async for item in self.plugin.cmd_tja(event)]
+
+        return asyncio.run(run())
+
+    def _assert_notice_and_video(self, event):
+        self.assertEqual(len(event.sent), 2)
+        notice, video = event.sent
+        self.assertEqual(len(notice.chain), 1)
+        self.assertIsInstance(notice.chain[0], _Plain)
+        self.assertEqual(notice.chain[0].text, "已开始生成谱面视频，请稍候。")
+        self.assertEqual(len(video.chain), 1)
+        self.assertIsInstance(video.chain[0], _Video)
+        return video.chain[0]
+
+    def test_cmd_tja_invalid_or_busy_sends_only_error(self):
+        invalid = _FakeEvent("/tja")
+        errors = self._run_command(invalid)
+        self.assertEqual(invalid.sent, [])
+        self.assertEqual([e.chain[0].text for e in errors], [chat_audio.USAGE_TEXT])
+
+        busy = _FakeEvent("/tja 180")
+        with self.plugin.model._lock:
+            errors = self._run_command(busy)
+        self.assertEqual(busy.sent, [])
+        self.assertEqual(
+            [e.chain[0].text for e in errors], ["正在生成另一份谱面，请稍后再试。"]
+        )
+
+    def test_cmd_tja_notice_arrives_during_inference_before_error(self):
+        received = Event()
+        event = _FakeEvent(
+            "/TJA 180", group_id="", send_side_effect=lambda msg: received.set()
+        )
+
+        def fail_generation(chart, options):
+            self.assertTrue(received.wait(timeout=3))
+            raise self.main_mod.ChartConfigError("无法生成谱面")
+
+        with patch.object(
+            self.plugin.model._parameters, "generate", side_effect=fail_generation
+        ):
+            errors = self._run_command(event)
+        self.assertEqual(len(event.sent), 1)
+        self.assertIn("已开始生成", event.sent[0].chain[0].text)
+        self.assertEqual([e.chain[0].text for e in errors], ["无法生成谱面"])
+
+    def test_cmd_tja_notice_failure_still_sends_video(self):
+        def reject_notice(message):
+            if isinstance(message.chain[0], _Plain):
+                return RuntimeError("text send failed")
+
+        event = _FakeEvent("/tja 180", send_side_effect=reject_notice)
+        with patch.object(self.main_mod, "render_mp4", return_value=b"mp4"):
+            self.assertEqual(self._run_command(event), [])
+        self.assertEqual(len(event.sent), 1)
+        self.assertIsInstance(event.sent[0].chain[0], _Video)
+
+    @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")
+    def test_cmd_tja_without_audio_uses_config_defaults_and_sends_notice_then_mp4(self):
+        event = _FakeEvent("/tja 180")
 
         with patch.object(
             self.main_mod, "render_mp4", wraps=self.main_mod.render_mp4
         ) as render:
-            yielded = asyncio.run(run())
+            yielded = self._run_command(event)
         self.assertEqual(render.call_args.args[0].model_run, "20261209-111400-first8")
         self.assertTrue(render.call_args.kwargs["for_chat"])
         self.assertTrue(event.stopped)
         self.assertEqual(yielded, [])
-        self.assertEqual(len(event.sent), 1)
-        self.assertEqual(len(event.sent[0].chain), 1)
-        video_seg = event.sent[0].chain[0]
-        self.assertIsInstance(video_seg, _Video)
+        video_seg = self._assert_notice_and_video(event)
         mp4_path = Path(video_seg.path)
         self.assertTrue(mp4_path.is_file())
         data = mp4_path.read_bytes()
@@ -750,26 +801,17 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         captured = {}
         orig_generate = self.plugin.model.generate
 
-        def spy_generate(chart, options):
+        def spy_generate(chart, options, **kwargs):
             captured["chart"] = chart
             captured["options"] = options
-            res = orig_generate(chart, options)
+            res = orig_generate(chart, options, **kwargs)
             captured["model"] = res["model"]
             captured["bars"] = res["bars"]
             return res
 
-        async def run():
-            yielded = []
-            with patch.object(self.plugin.model, "generate", side_effect=spy_generate):
-                async for item in self.plugin.cmd_tja(event):
-                    yielded.append(item)
-            return yielded
-
-        yielded = asyncio.run(run())
-        self.assertEqual(yielded, [])
-        self.assertEqual(len(event.sent), 1)
-        self.assertEqual(len(event.sent[0].chain), 1)
-        self.assertIsInstance(event.sent[0].chain[0], _Video)
+        with patch.object(self.plugin.model, "generate", side_effect=spy_generate):
+            self.assertEqual(self._run_command(event), [])
+        self._assert_notice_and_video(event)
 
         chart = captured["chart"]
         options = captured["options"]
@@ -813,23 +855,16 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         captured = {}
         orig_generate = self.plugin.model.generate
 
-        def spy_generate(chart, options):
+        def spy_generate(chart, options, **kwargs):
             captured["chart"] = chart
             captured["options"] = options
-            res = orig_generate(chart, options)
+            res = orig_generate(chart, options, **kwargs)
             captured["bars"] = res["bars"]
             return res
 
-        async def run():
-            yielded = []
-            with patch.object(self.plugin.model, "generate", side_effect=spy_generate):
-                async for item in self.plugin.cmd_tja(event):
-                    yielded.append(item)
-            return yielded
-
-        yielded = asyncio.run(run())
-        self.assertEqual(yielded, [])
-        self.assertEqual(len(event.sent), 1)
+        with patch.object(self.plugin.model, "generate", side_effect=spy_generate):
+            self.assertEqual(self._run_command(event), [])
+        self._assert_notice_and_video(event)
         chart = captured["chart"]
         options = captured["options"]
         self.assertAlmostEqual(chart.bpm, 180.0, delta=3.0)
@@ -845,6 +880,8 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         attempts = []
 
         def flaky_send(message):
+            if not isinstance(message.chain[0], _Video):
+                return None
             attempts.append(message)
             if len(attempts) == 1:
                 return RuntimeError("remote napcat cannot read local path")
@@ -852,14 +889,7 @@ class TjaCommandIntegrationTests(unittest.TestCase):
 
         event = _FakeEvent("/tja 180", send_side_effect=flaky_send)
 
-        async def run():
-            yielded = []
-            async for item in self.plugin.cmd_tja(event):
-                yielded.append(item)
-            return yielded
-
-        yielded = asyncio.run(run())
-        self.assertEqual(yielded, [])
+        self.assertEqual(self._run_command(event), [])
         self.assertEqual(len(attempts), 2)
-        self.assertEqual(len(event.sent), 1)
-        self.assertTrue(event.sent[0].chain[0].file.startswith("base64://"))
+        video_seg = self._assert_notice_and_video(event)
+        self.assertTrue(video_seg.file.startswith("base64://"))
