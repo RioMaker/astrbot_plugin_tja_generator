@@ -87,8 +87,9 @@ _HASH_LIKE_STEM = re.compile(r"^[0-9a-f_-]{16,}$", re.IGNORECASE)
 _SUPPORTED_NOTE_DIVISIONS = frozenset({4, 8, 12, 16, 24, 32, 48})
 
 MODEL_HELP = (
-    "选用 32 分特化模型可加 模型=雨燕 或 model=swift32，仅本次生效。\n"
-    "例：引用音频 /tja 9.5 模型=雨燕，练习谱 /tja 180 9.5 模型=雨燕。\n"
+    "S1 · 32 分短连\n"
+    "加 模型=S1 或 model=s1，仅本次生效。\n"
+    "引用音频 /tja 9.5 模型=S1，练习谱 /tja 180 9.5 模型=S1。\n"
     "可省略音符限制，填写时须含 32，如【16，32】。"
 )
 
@@ -174,12 +175,12 @@ def _parse_division_list(inner: str) -> tuple[int, ...]:
         cleaned = re.sub(r"分(?:音符)?$", "", part)
         if not cleaned.isdigit():
             raise CommandUsageError(
-                f"无法识别音符限制「{part}」，支持 4、8、12、16、24、48，雨燕可用 32。"
+                f"无法识别音符限制「{part}」，支持 4、8、12、16、24、48，S1 可用 32。"
             )
         value = int(cleaned)
         if value not in _SUPPORTED_NOTE_DIVISIONS:
             raise CommandUsageError(
-                f"不支持 {value} 分音符限制，支持 4、8、12、16、24、48，雨燕可用 32。"
+                f"不支持 {value} 分音符限制，支持 4、8、12、16、24、48，S1 可用 32。"
             )
         divisions.append(value)
     return tuple(sorted(set(divisions)))
@@ -256,7 +257,7 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
             if specialist is not None:
                 raise CommandUsageError("模型参数重复，请只指定一个特化模型。")
             try:
-                specialist = specialist_for(match.group(1)).code
+                specialist = specialist_for(match.group(1))
             except ChartConfigError as exc:
                 raise CommandUsageError(str(exc)) from exc
             continue
@@ -317,11 +318,12 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
         raise CommandUsageError(f"无法识别参数「{token}」。\n{USAGE_TEXT}")
 
     if allowed_subdivisions is not None:
-        if 32 in allowed_subdivisions and specialist != "swift32":
-            raise CommandUsageError("32 分音符仅支持特化模型，请加 模型=雨燕。")
-        if specialist == "swift32" and 32 not in allowed_subdivisions:
+        required = specialist.required_division if specialist else None
+        if 32 in allowed_subdivisions and required != 32:
+            raise CommandUsageError("32 分音符仅支持特化模型，请加 模型=S1。")
+        if required and required not in allowed_subdivisions:
             raise CommandUsageError(
-                "雨燕的音符限制须包含 32，请用【16，32】或省略限制。"
+                f"{specialist.code} 的音符限制须包含 {required}，请用【16，{required}】或省略限制。"
             )
 
     if has_audio:
@@ -372,7 +374,7 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
         style=style,
         temperature=temperature,
         big_style=big_style,
-        specialist=specialist,
+        specialist=specialist.code if specialist else None,
     )
 
 

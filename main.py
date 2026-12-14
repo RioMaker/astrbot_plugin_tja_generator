@@ -709,7 +709,7 @@ class TjaGenerator(Star):
 
     @filter.command("tja", alias={"TJA"})
     async def cmd_tja(self, event: AstrMessageEvent):
-        """引用音频发 /tja 自动配谱，/tja <BPM> 生成练习谱。加 模型=雨燕 试用 32 分特化，/tja help 查看帮助。"""
+        """引用音频发 /tja 自动配谱，/tja <BPM> 生成练习谱。加 模型=S1 试用 32 分短连，/tja help 查看帮助。"""
         event.stop_event()
         raw_args = extract_command_args(getattr(event, "message_str", "") or "")
         if raw_args.casefold() == "help":

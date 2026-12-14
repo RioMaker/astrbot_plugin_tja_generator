@@ -306,18 +306,24 @@ def _restore_astrbot_stubs(saved):
 class CommandParserTests(unittest.TestCase):
     def test_model_is_an_explicit_request_only_allowlist(self):
         for audio, args in (
-            (False, '180 9.5 【32】 模型＝雨燕 title="model=R1"'),
-            (True, "9.5 里 MODEL=Swift32 【16，32】 偏复合"),
+            (False, '180 9.5 【32】 模型＝S1 title="model=R1"'),
+            (True, "9.5 里 MODEL=s1 【16，32】 偏复合"),
+            (False, "180 9.5 模型=雨燕 【32】"),
+            (True, "model=Swift32 9.5 【16，32】"),
         ):
             spec = chat_audio.parse_tja_command(args, has_audio=audio)
-            self.assertEqual(spec.specialist, "swift32")
+            self.assertEqual(spec.specialist, "S1")
             self.assertIn(32, spec.allowed_subdivisions)
             self.assertEqual(spec.base_subdivisions, (16,))
         self.assertIsNone(
-            chat_audio.parse_tja_command("title=模型=雨燕", has_audio=True).specialist
+            chat_audio.parse_tja_command("title=模型=S1", has_audio=True).specialist
         )
         for item in (
             "R1",
+            "S",
+            "S01",
+            "S2",
+            "../S1",
             "audio8",
             "audio8-r2",
             "audio8-r4-gru",
@@ -325,7 +331,8 @@ class CommandParserTests(unittest.TestCase):
             "main",
             "../swift32",
             "",
-            "雨燕 model=swift32",
+            "S1 model=swift32",
+            "S1 【16，24】",
             "雨燕 【16，24】",
         ):
             with (
@@ -840,7 +847,8 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         self.assertTrue(event.stopped)
         self.assertEqual(len(event.sent), 1)
         self.assertEqual(len(event.sent[0].chain), 2)
-        self.assertIn("模型=雨燕", event.sent[0].chain[1].text)
+        self.assertIn("模型=S1", event.sent[0].chain[1].text)
+        self.assertNotIn("雨燕", event.sent[0].chain[1].text)
         image = event.sent[0].chain[0]
         self.assertIsInstance(image, Image)
         self.assertEqual(image.data, expected)
@@ -880,7 +888,7 @@ class TjaCommandIntegrationTests(unittest.TestCase):
                 if audio
                 else []
             )
-            command = "/tja 180 10.5 【16，32】 模型=雨燕"
+            command = "/tja 180 10.5 【16，32】 模型=S1"
             if audio:
                 command += " 大饼=关闭"
             event = _FakeEvent(command, chain=chain)
@@ -893,7 +901,7 @@ class TjaCommandIntegrationTests(unittest.TestCase):
                 self.assertEqual(self._run_command(event), [])
                 self._assert_notice_and_video(event)
                 chart, bars = render.call_args.args
-                self.assertEqual(chart.model_version, "swift32")
+                self.assertEqual(chart.model_version, "S1")
                 self.assertTrue(chart.model_run.endswith("-swift32"))
                 self.assertTrue(any(len(bar) == 32 for bar in bars))
                 if audio:

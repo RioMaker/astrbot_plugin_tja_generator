@@ -25,7 +25,7 @@ class Swift32Tests(unittest.TestCase):
 
     def test_onnx_is_trained_pinned_and_repeatable(self):
         model = swift.Swift32()
-        folder = ROOT / "models" / model.code / model.run
+        folder = ROOT / "models" / "swift32" / model.run
         self.assertEqual(
             hashlib.sha256((folder / "swift32.onnx").read_bytes()).hexdigest(),
             model.sha256,
@@ -54,7 +54,7 @@ class Swift32Tests(unittest.TestCase):
         self.assertEqual(enhanced["tja"], self.chart.render_tja(enhanced["bars"]))
         self.assertEqual(
             video._model_watermark(enhanced["model"], enhanced["model_version"]),
-            "Swift32  ·  " + model.run[:15],
+            "S1  ·  " + model.run[:15],
         )
 
     def test_exact_mixed_grid_tail_timing_and_changed_hit_indices(self):
@@ -105,7 +105,7 @@ class Swift32Tests(unittest.TestCase):
     def test_bad_specialist_cannot_switch_or_break_primary_model(self):
         error = chart_module.ChartConfigError
         with self.assertRaises(error):
-            self.router.switch("swift32", "audio8-r2")
+            self.router.switch("S1", "audio8-r2")
         with self.assertRaises(error):
             self.router.generate(
                 self.chart, replace(self.options, specialist="audio8-r1")
@@ -113,9 +113,7 @@ class Swift32Tests(unittest.TestCase):
         with patch.object(
             swift, "load_cpu_session", side_effect=ValueError("checksum")
         ):
-            with self.assertRaisesRegex(error, "雨燕"):
-                self.router.generate(
-                    self.chart, replace(self.options, specialist="swift32")
-                )
+            with self.assertRaisesRegex(error, "S1"):
+                self.router.generate(self.chart, replace(self.options, specialist="S1"))
             self.assertTrue(self.router.generate(self.chart, self.options)["hits"])
         self.assertEqual(self.router.audio_release.id, "audio8-r2")

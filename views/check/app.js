@@ -564,8 +564,10 @@ form.addEventListener("submit", async (event) => {
         " · " + generated.duration.toFixed(2) + " 秒 · 大饼（" + bigNames[generated.big_style] + "）" +
         " " + generated.big_before + " → " + generated.big_after + "（调整 " + generated.big_changed + " 打）";
     }
-    generationDetails.title = "模型 " + generated.model +
-      (generated.base_model ? " · 基础模型 " + generated.base_model + " " + (generated.base_version || "") : "");
+    generationDetails.title = generated.base_model
+      ? generated.model_version + " · 训练批次 " + generated.model.split("-").slice(0, 2).join("-") +
+        " · 基础模型 " + generated.base_model + " " + (generated.base_version || "")
+      : "模型 " + generated.model;
     generationDetails.hidden = false;
     downloadGeneratedButton.hidden = false;
     showVideo(generated.video_mp4);

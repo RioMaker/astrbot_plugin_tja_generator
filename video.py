@@ -124,6 +124,8 @@ def _model_watermark(run: str, release: str = "") -> str:
     if not match:
         return run
     version, name = match.groups()
+    if re.fullmatch(r"[A-Z][1-9][0-9]*", release):
+        return f"{release}  ·  {version}"
     if release == name:
         return f"{name.capitalize()}  ·  {version}"
     edition = (

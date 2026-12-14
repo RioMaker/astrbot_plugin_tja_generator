@@ -9,7 +9,7 @@ SPECIALISTS = (Swift32,)
 def specialist_for(value: object):
     if isinstance(value, str):
         for model in SPECIALISTS:
-            if value.casefold() in (model.code, model.alias):
+            if value.casefold() in (model.code.casefold(), *model.aliases):
                 return model
     names = "、".join(model.name for model in SPECIALISTS)
     raise ChartConfigError(

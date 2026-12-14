@@ -51,22 +51,23 @@ def _expanded(chart: ChartRequest, bars: list[str]) -> np.ndarray:
 
 
 class Swift32:
-    code = "swift32"
-    alias = "雨燕"
-    name = "雨燕 Swift32"
+    # Swift, generation 1. The public code is independent of the training archive.
+    code = "S1"
+    name = f"{code} · 32 分短连"
+    aliases = ("swift32", "雨燕")
+    required_division = 32
     description = "按前后鼓点加入 32 分短连，实际难度可能升高。"
     run = "20261214-151221-swift32"
+    weights = MODEL_DIR / "swift32" / run / "swift32.onnx"
     sha256 = "1c7e37b94a618d54d4434961d5b8d93441f36ebf64dbf9aa0303a5790c9d1a38"
 
     @cached_property
     def network(self):
         try:
-            return load_cpu_session(
-                MODEL_DIR / self.code / self.run / "swift32.onnx", self.sha256
-            )
+            return load_cpu_session(self.weights, self.sha256)
         except (OSError, ValueError) as exc:
             raise ChartConfigError(
-                "雨燕模型文件缺失或校验失败。请联系管理员，或去掉模型参数。"
+                f"{self.code} 模型文件缺失或校验失败。请联系管理员，或去掉模型参数。"
             ) from exc
 
     def _predict(self, grid: np.ndarray, constant: float) -> np.ndarray:
@@ -89,7 +90,7 @@ class Swift32:
             return pos
         (logits,) = network.run(None, {"rhythm": features[mask]})
         if logits.shape != (len(pos), 2) or not np.isfinite(logits).all():
-            raise ChartConfigError("雨燕模型输出异常，请联系管理员。")
+            raise ChartConfigError(f"{self.code} 模型输出异常，请联系管理员。")
         # The classifier was trained with balanced classes. This deliberately
         # favors 32nds over their very low prevalence in the source charts.
         rate = np.clip((constant - 4) * 0.025, 0.03, 0.15)
