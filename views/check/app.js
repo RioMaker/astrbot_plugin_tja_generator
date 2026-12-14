@@ -60,7 +60,8 @@ function updateAudioVisibility() {
   }
   byId("timing-fields").classList.toggle("following", Boolean(follow));
   byId("audio-fields").hidden = !audio;
-  byId("audio-model").textContent = version ? "Audio8 " + version.name.split(" ")[0] : "Audio8";
+  byId("audio-model").textContent = version ? "Audio8 " + version.name.split(" ")[0] +
+    (version.adaptive && version.hashes.gru ? " GRU" : "") : "Audio8";
   for (const field of form.querySelectorAll('[data-setting="model.pressure"], [data-setting="model.style"], .advanced-panel')) {
     field.hidden = audio;
   }

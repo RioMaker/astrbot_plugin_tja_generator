@@ -87,16 +87,22 @@ class AccentTests(unittest.TestCase):
         self.assertEqual(accents()[2], 1)
 
     def test_all_styles_preserve_r2_timing_and_color(self):
+        self.check_color_base(releases.STABLE, releases.ADAPTIVE)
+
+    def test_all_styles_preserve_r3_timing_and_color(self):
+        self.check_color_base(releases.EXPERIMENTAL, releases.ADAPTIVE_GRU)
+
+    def check_color_base(self, base, adaptive):
         pcm, _ = changing_rhythm([165] * 20 + [195] * 24, division=2)
         analysis = audio_analysis.analyze_pcm(
             pcm, SR, follow_tempo=True, fixed_beats=43
         )
         chart = chart_for(analysis)
-        r2 = audio8.AudioEightModel(releases.STABLE)
-        r4 = audio8.AudioEightModel(releases.ADAPTIVE)
+        original_model = audio8.AudioEightModel(base)
+        r4 = audio8.AudioEightModel(adaptive)
         for grid, style in ((16, "balanced"), (24, "stamina"), (48, "complex")):
             opts = first8.GenerationOptions("mid", style, grid, 8.5, 17, audio_pcm=pcm)
-            original = r2.generate(chart, opts)
+            original = original_model.generate(chart, opts)
             old = "".join(original["bars"])
             big = set()
             for mode in ("off", "restrained", "natural", "bold"):

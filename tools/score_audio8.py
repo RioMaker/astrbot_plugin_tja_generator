@@ -174,7 +174,7 @@ def score(root, split):
         "reference_hits": int((truth > 0).sum()),
         "versions": {},
     }
-    baseline = None
+    predictions = {}
     for release in releases.RELEASES.values():
         model = audio.AudioEightModel(release)
         model.verify()
@@ -228,14 +228,9 @@ def score(root, split):
                 for r, v, g in zip(rows, archive, pred, strict=True)
             ):
                 raise ValueError("R1 failed exact replay")
-        if release == releases.STABLE:
-            baseline = pred
-        np.testing.assert_equal(baseline > 0, pred > 0)
+        predictions[release.id] = pred
         if release.adaptive:
-            np.testing.assert_equal(baseline % 2, pred % 2)
             report["big_style"] = options.big_style
-        else:
-            np.testing.assert_equal(baseline >= 3, pred >= 3)
         entry = {
             "hashes": release.describe()["hashes"],
             "scores": summarize(truth, pred),
@@ -249,6 +244,20 @@ def score(root, split):
                 entry["scores"][name] = round(float(value), 7)
         report["versions"][release.id] = entry
         print(release.id, entry["scores"])
+    baseline = predictions[releases.LEGACY.id]
+    for base, adaptive in (
+        (releases.STABLE, releases.ADAPTIVE),
+        (releases.EXPERIMENTAL, releases.ADAPTIVE_GRU),
+    ):
+        old, new = predictions[base.id], predictions[adaptive.id]
+        np.testing.assert_equal(old > 0, baseline > 0)
+        np.testing.assert_equal(old >= 3, baseline >= 3)
+        np.testing.assert_equal(new > 0, old > 0)
+        np.testing.assert_equal(new % 2, old % 2)
+    np.testing.assert_equal(
+        predictions[releases.ADAPTIVE.id] >= 3,
+        predictions[releases.ADAPTIVE_GRU.id] >= 3,
+    )
     return report
 
 

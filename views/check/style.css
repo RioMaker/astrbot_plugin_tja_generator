@@ -163,6 +163,7 @@ dialog p { font-size: .9rem; color: var(--muted); margin: .8rem 0; }
   min-width: 0; border: 1px solid var(--border); background: var(--surface);
 }
 .release.current { border-color: var(--accent); }
+.release:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .release h3 { margin: 0; font-size: 1.05rem; }
 .release h3 span {
   border-radius: .4rem; background: var(--accent-bg); color: var(--accent);

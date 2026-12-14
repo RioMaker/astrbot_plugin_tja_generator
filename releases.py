@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .coloring import read_palette
@@ -100,15 +100,21 @@ EXPERIMENTAL = AudioRelease(
     **_COLORS,
     gru="bdcca39560ebcb95672f48ea652072e6d91707129baad74aa2ceeb9ea046c24b",
 )
-ADAPTIVE = AudioRelease(
-    "audio8-r4",
-    "R4 · 重音与跟拍",
-    "2026-12-14",
-    "沿用 R2 配色，依据打距、重音和重复乐句调整大饼。支持按小节跟随速度变化。",
-    **_COLORS,
+ADAPTIVE = replace(
+    STABLE,
+    id="audio8-r4",
+    name="R4 · 复合跟拍",
+    description="沿用 R2 复合配色，依据打距、重音和重复乐句调整大饼，支持按小节跟随变速。",
     adaptive=True,
 )
-RELEASES = {r.id: r for r in (STABLE, ADAPTIVE, EXPERIMENTAL, LEGACY)}
+ADAPTIVE_GRU = replace(
+    EXPERIMENTAL,
+    id="audio8-r4-gru",
+    name="R4 · GRU 跟拍",
+    description="沿用 R3 的 GRU 配色，提供相同的 R4 大饼调整与跟拍功能。当前使用 R3 时建议选此项。",
+    adaptive=True,
+)
+RELEASES = {r.id: r for r in (STABLE, EXPERIMENTAL, ADAPTIVE, ADAPTIVE_GRU, LEGACY)}
 SCORES = MODEL_DIR / "audio8" / "scores.json"
 TEST_SCORES = MODEL_DIR / "audio8" / "scores-test.json"
 

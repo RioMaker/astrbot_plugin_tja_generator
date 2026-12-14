@@ -124,7 +124,11 @@ def _model_watermark(run: str, release: str = "") -> str:
     if not match:
         return run
     version, name = match.groups()
-    edition = " " + release.rsplit("-", 1)[-1].upper() if release else ""
+    edition = (
+        " " + release.removeprefix("audio8-").replace("-", " ").upper()
+        if release
+        else ""
+    )
     return f"{name.capitalize()}{edition}  ·  {version}"
 
 
@@ -218,10 +222,11 @@ def _static_white_layout(
     )
 
     if chart.model_run:
-        mark = Image.new("RGBA", (250 * HUD_SCALE, 40 * HUD_SCALE))
+        mark_width = 300
+        mark = Image.new("RGBA", (mark_width * HUD_SCALE, 40 * HUD_SCALE))
         _hud_text(
             ImageDraw.Draw(mark),
-            248,
+            mark_width - 2,
             20,
             _model_watermark(chart.model_run, chart.model_version),
             14,
@@ -229,7 +234,8 @@ def _static_white_layout(
             right_align=True,
         )
         background.alpha_composite(
-            mark.resize((250, 40), Image.Resampling.LANCZOS), (WIDTH - 272, 9)
+            mark.resize((mark_width, 40), Image.Resampling.LANCZOS),
+            (WIDTH - mark_width - 22, 9),
         )
 
     if chart.show_title and chart.title.strip():

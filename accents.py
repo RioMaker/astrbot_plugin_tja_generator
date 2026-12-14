@@ -1,4 +1,4 @@
-"""Audio8 R4. Decide sizes only after R2 has finished sampling and recoloring."""
+"""Audio8 R4. Decide sizes only after the chosen base has finished recoloring."""
 
 import numpy as np
 
