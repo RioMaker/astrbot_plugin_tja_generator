@@ -20,6 +20,7 @@ from urllib.request import url2pathname
 
 from .audio_analysis import MAX_MODEL_BPM, MIN_MODEL_BPM
 from .chart import ChartConfigError
+from .specialists import specialist_for
 
 MAX_CHAT_AUDIO_BYTES = 50 * 1024 * 1024
 _DOWNLOAD_CHUNK = 64 * 1024
@@ -83,7 +84,13 @@ _TITLE_ASSIGN = re.compile(
 _BRACKET_GROUP = re.compile(r"(【[^】]*】|\[[^\]]*\]|（[^）]*）|\([^)]*\))")
 _NUMBER_TOKEN = re.compile(r"^\d+(?:\.\d+)?$")
 _HASH_LIKE_STEM = re.compile(r"^[0-9a-f_-]{16,}$", re.IGNORECASE)
-_SUPPORTED_NOTE_DIVISIONS = frozenset({4, 8, 12, 16, 24, 48})
+_SUPPORTED_NOTE_DIVISIONS = frozenset({4, 8, 12, 16, 24, 32, 48})
+
+MODEL_HELP = (
+    "选用 32 分特化模型可加 模型=雨燕 或 model=swift32，仅本次生效。\n"
+    "例：引用音频 /tja 9.5 模型=雨燕，练习谱 /tja 180 9.5 模型=雨燕。\n"
+    "可省略音符限制，填写时须含 32，如【16，32】。"
+)
 
 USAGE_TEXT = (
     "用法：\n"
@@ -92,7 +99,7 @@ USAGE_TEXT = (
     "  R4 省略 BPM 时自动跟拍，可加 大饼=关闭、克制、自然 或 强调\n"
     "  例：/tja 8.0 【16，24】、/tja 9.5 里 偏复合 温度=0.75\n"
     "· 无引用音频：/tja <BPM> [定数/星级] [【16，24】] [鬼|里] [title=标题]\n"
-    "  例：/tja 180、/tja 180 8.0 【16，24】"
+    "  例：/tja 180、/tja 180 8.0 【16，24】\n" + MODEL_HELP
 )
 
 
@@ -115,6 +122,15 @@ class CommandSpec:
     style: str | None = None
     temperature: float | None = None
     big_style: str | None = None
+    specialist: str | None = None
+
+    @property
+    def base_subdivisions(self):
+        # Even slots of the 32nd grid form an exact 16th grid. Neither base
+        # model can represent its odd slots on their 48-cell time axis.
+        if self.allowed_subdivisions and 32 in self.allowed_subdivisions:
+            return tuple(sorted((set(self.allowed_subdivisions) - {32}) | {16}))
+        return self.allowed_subdivisions
 
 
 @dataclass(frozen=True)
@@ -152,20 +168,18 @@ def _parse_division_list(inner: str) -> tuple[int, ...]:
         if part.strip()
     ]
     if not parts:
-        raise CommandUsageError(
-            "音符限制不能为空，支持 4、8、12、16、24、48（例如 【16，24】）。"
-        )
+        raise CommandUsageError("音符限制不能为空（例如 【16，24】）。")
     divisions: list[int] = []
     for part in parts:
         cleaned = re.sub(r"分(?:音符)?$", "", part)
         if not cleaned.isdigit():
             raise CommandUsageError(
-                f"无法识别音符限制「{part}」，仅支持 4、8、12、16、24、48（例如 【16，24】）。"
+                f"无法识别音符限制「{part}」，支持 4、8、12、16、24、48，雨燕可用 32。"
             )
         value = int(cleaned)
         if value not in _SUPPORTED_NOTE_DIVISIONS:
             raise CommandUsageError(
-                f"不支持 {value} 分音符限制，仅支持 4、8、12、16、24、48（低于 16 分的散音默认不受限制）。"
+                f"不支持 {value} 分音符限制，支持 4、8、12、16、24、48，雨燕可用 32。"
             )
         divisions.append(value)
     return tuple(sorted(set(divisions)))
@@ -211,6 +225,7 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
     allowed_subdivisions: tuple[int, ...] | None = None
     bare_numbers: list[float] = []
     style = temperature = big_style = None
+    specialist = None
     styles = {
         "偏体力": "stamina",
         "体力": "stamina",
@@ -237,6 +252,14 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
             continue
 
         lower = token.lower()
+        if match := re.fullmatch(r"(?:模型|model)[=＝:：](.*)", lower):
+            if specialist is not None:
+                raise CommandUsageError("模型参数重复，请只指定一个特化模型。")
+            try:
+                specialist = specialist_for(match.group(1)).code
+            except ChartConfigError as exc:
+                raise CommandUsageError(str(exc)) from exc
+            continue
         if has_audio and (match := re.fullmatch(r"大饼[=＝](.*)", token)):
             if big_style is not None:
                 raise CommandUsageError("大饼风格重复。")
@@ -293,6 +316,14 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
 
         raise CommandUsageError(f"无法识别参数「{token}」。\n{USAGE_TEXT}")
 
+    if allowed_subdivisions is not None:
+        if 32 in allowed_subdivisions and specialist != "swift32":
+            raise CommandUsageError("32 分音符仅支持特化模型，请加 模型=雨燕。")
+        if specialist == "swift32" and 32 not in allowed_subdivisions:
+            raise CommandUsageError(
+                "雨燕的音符限制须包含 32，请用【16，32】或省略限制。"
+            )
+
     if has_audio:
         # When audio is quoted, BPM is auto-detected; bare number is difficulty constant/star rating.
         if len(bare_numbers) == 1:
@@ -341,6 +372,7 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
         style=style,
         temperature=temperature,
         big_style=big_style,
+        specialist=specialist,
     )
 
 

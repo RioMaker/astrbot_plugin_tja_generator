@@ -140,7 +140,7 @@ def style_rates(model, mel, chart, options, balanced):
     return rates
 
 
-def score(root, split):
+def benchmark_inputs(root, split):
     sys.path.insert(0, str(root / "src"))
     from model import read_split
     from tja import load_json
@@ -174,13 +174,9 @@ def score(root, split):
         "reference_hits": int((truth > 0).sum()),
         "versions": {},
     }
-    predictions = {}
-    for release in releases.RELEASES.values():
-        model = audio.AudioEightModel(release)
-        model.verify()
+
+    def cases():
         last = None
-        results = []
-        rates = []
         for i, r in enumerate(rows):
             label = labels[r["path"], r["course"]]
             key = label["audio_sha256"]
@@ -213,6 +209,22 @@ def score(root, split):
                 report["seed"] + i,
                 temperature=report["temperature"],
             )
+            yield mel, chart, options
+
+    return report, rows, truth, cases
+
+
+def score(root, split):
+    report, rows, truth, cases = benchmark_inputs(root, split)
+    from tja import load_json
+
+    predictions = {}
+    for release in releases.RELEASES.values():
+        model = audio.AudioEightModel(release)
+        model.verify()
+        results = []
+        rates = []
+        for mel, chart, options in cases():
             res = model.generate_features(mel, chart, options)
             results.append([int(t) for bar in res["bars"] for t in bar])
             if release.palette:

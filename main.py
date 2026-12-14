@@ -41,6 +41,7 @@ from .chart import (
     migrate_generation_settings,
 )
 from .chat_audio import (
+    MODEL_HELP,
     USAGE_TEXT,
     ChatAudio,
     ChatAudioError,
@@ -53,6 +54,7 @@ from .chat_audio import (
 from .first8 import GenerationOptions
 from .generator import ChartGenerator, InferenceBusyError
 from .page_config import apply_page_settings, page_defaults, visible_schema
+from .specialists import specialist_for
 from .video import VideoRenderError, render_mp4
 
 PLUGIN_NAME = "astrbot_plugin_tja_generator"
@@ -197,7 +199,10 @@ class TjaGenerator(Star):
             raise ChartConfigError("本次输出需要使用 JSON 对象。")
         settings = payload.get("settings", {})
         config = apply_page_settings(self.config, self.page_schema, settings)
-        return config, {**payload, **settings.get("chart", {})}
+        parameters = {**payload, **settings.get("chart", {})}
+        if "specialist" in payload:
+            parameters["specialist"] = specialist_for(payload["specialist"]).code
+        return config, parameters
 
     async def _read_request(self, config: Mapping, parameters: Mapping) -> ChartRequest:
         return await asyncio.to_thread(
@@ -406,6 +411,7 @@ class TjaGenerator(Star):
         self, config: Mapping, chart: ChartRequest, parameters: Mapping
     ) -> tuple[ChartRequest, GenerationOptions]:
         options = GenerationOptions.from_config(config, chart, parameters=parameters)
+        options = replace(options, specialist=parameters.get("specialist"))
         if chart.mode != "audio" or chart.audio_path is None:
             return chart, options
         release = self.model.audio_release
@@ -551,7 +557,7 @@ class TjaGenerator(Star):
             options = GenerationOptions.from_config(
                 request_config,
                 chart,
-                allowed_subdivisions=spec.allowed_subdivisions,
+                allowed_subdivisions=spec.base_subdivisions,
             )
             chart = replace(
                 chart,
@@ -561,7 +567,7 @@ class TjaGenerator(Star):
                 bar_pressures=options.bar_pressures,
                 bar_bpms=(chart.bpm,) * chart.measures,
             )
-            return chart, options
+            return chart, replace(options, specialist=spec.specialist)
 
         # Detect the clock and section grids on the same audio that Audio8 will use.
         release = self.model.audio_release
@@ -635,11 +641,12 @@ class TjaGenerator(Star):
             bar_styles=analysis.bar_styles,
             bar_subdivisions=analysis.bar_subdivisions,
             bar_rhythm_roles=analysis.bar_rhythm_roles,
-            allowed_subdivisions=spec.allowed_subdivisions,
+            allowed_subdivisions=spec.base_subdivisions,
         )
         return chart, replace(
             options,
             audio_pcm=pcm,
+            specialist=spec.specialist,
             expected_version=release.id,
             require_audio_controls=spec.style is not None
             or spec.temperature is not None,
@@ -674,7 +681,11 @@ class TjaGenerator(Star):
     async def _send_help_image(self, event: AstrMessageEvent) -> bool:
         try:
             data = await asyncio.to_thread(HELP_IMAGE.read_bytes)
-            await event.send(MessageChain([Comp.Image.fromBytes(data)]))
+            await event.send(
+                MessageChain(
+                    [Comp.Image.fromBytes(data), Comp.Plain("\n" + MODEL_HELP)]
+                )
+            )
             return True
         except Exception:  # noqa: BLE001
             logger.exception("发送太鼓谱面帮助图失败，改用文字帮助")
@@ -698,7 +709,7 @@ class TjaGenerator(Star):
 
     @filter.command("tja", alias={"TJA"})
     async def cmd_tja(self, event: AstrMessageEvent):
-        """直接发 /tja 查看帮助图，引用音频发 /tja 自动配谱。用 /tja <BPM> 生成节奏，/tja help 随时查看帮助。"""
+        """引用音频发 /tja 自动配谱，/tja <BPM> 生成练习谱。加 模型=雨燕 试用 32 分特化，/tja help 查看帮助。"""
         event.stop_event()
         raw_args = extract_command_args(getattr(event, "message_str", "") or "")
         if raw_args.casefold() == "help":

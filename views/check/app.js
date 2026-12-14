@@ -29,6 +29,7 @@ const modelPage = byId("model-page");
 const modelTab = byId("open-models");
 const generatorTab = byId("open-generator");
 const confirmPanel = byId("confirm-switch");
+const specialist = byId("specialist");
 const styleNames = { stamina: "偏体力", balanced: "均衡", complex: "偏复合" };
 const bigNames = { off: "关闭", restrained: "克制", natural: "自然", bold: "强调" };
 let catalog = null;
@@ -48,6 +49,14 @@ function updateAudioVisibility() {
   const mode = form.elements.namedItem("input_mode");
   const audio = mode.value === "audio";
   const version = activeVersion();
+  const extra = catalog?.specialists?.find(item => item.code === specialist.value);
+  const base = audio ? "Audio8 " + (version?.name || "") : "First8";
+  specialist.options[0].textContent = "主模型 · " + base;
+  const gridLabel = form.querySelector('[data-setting="model.subdivision"] .field-name');
+  if (gridLabel) gridLabel.textContent = extra ? "基础节奏细分" : "节奏细分";
+  byId("specialist-hint").textContent = extra
+    ? "沿用 " + base + " 的谱面。" + extra.description
+    : "特化模型仅在本页生效，无法存为默认。QQ 用户可在指令里单次选用。";
   const showControls = audio && version?.style_controls;
   const adaptive = audio && version?.adaptive;
   const follow = adaptive && form.elements.namedItem("model.audio_timing")?.value === "auto";
@@ -169,6 +178,12 @@ function cancelSwitch() {
 function showModels(data) {
   catalog = data;
   const active = activeVersion();
+  const previous = specialist.value;
+  const extras = data.specialists || [];
+  specialist.replaceChildren(new Option("主模型", ""));
+  for (const model of extras) specialist.add(new Option(model.name, model.code));
+  if (extras.some(item => item.code === previous)) specialist.value = previous;
+  byId("specialist-field").hidden = !extras.length;
   byId("active-release").textContent = "Audio8 " + active.name + (data.pinned ? " · 已固定" : "");
   cancelSwitch();
   const list = byId("release-list");
@@ -392,9 +407,10 @@ sizeBefore.addEventListener("change", () => {
   }
 });
 
-function showPreview(title, tja, changedHits = []) {
+function showPreview(title, tja, changedHits = [], addedHits = []) {
   previewKind.textContent = title;
   const changed = new Set(changedHits);
+  const added = new Set(addedHits);
   byId("size-compare").hidden = !changed.size;
   sizeBefore.checked = false;
   let hit = 0;
@@ -406,18 +422,23 @@ function showPreview(title, tja, changedHits = []) {
       row.append(node("span", line.slice(0, colon + 1), "key"), line.slice(colon + 1));
     } else if (line.startsWith("#")) {
       row.append(node("span", line, "directive"));
-    } else if (changed.size && /^[0-4]+,$/.test(line)) {
+    } else if ((changed.size || added.size) && /^[0-4]+,$/.test(line)) {
       // Hit indices survive lossless grid compaction and tempo directives.
       let start = 0;
       for (let i = 0; i < line.length - 1; i++) {
         if (line[i] === "0") continue;
         const resized = changed.has(hit);
+        const inserted = added.has(hit);
         hit++;
-        if (!resized) continue;
-        const note = node("mark", line[i], "resized");
-        note.dataset.after = line[i];
-        note.dataset.before = String(Number(line[i]) + (line[i] < "3" ? 2 : -2));
-        note.title = note.dataset.before + " → " + line[i];
+        if (!resized && !inserted) continue;
+        const note = node("mark", line[i], inserted ? "added-hit" : "resized");
+        if (inserted) {
+          note.title = "特化模型新增的音符";
+        } else {
+          note.dataset.after = line[i];
+          note.dataset.before = String(Number(line[i]) + (line[i] < "3" ? 2 : -2));
+          note.title = note.dataset.before + " → " + line[i];
+        }
         row.append(line.slice(start, i), note);
         start = i + 1;
       }
@@ -493,6 +514,7 @@ async function loadSettings() {
     schema = data.schema;
     saved = data.settings;
     renderSettings(form, data, uploadFile);
+    specialist.value = "";
     ready = true;
     updateAudioVisibility();
     updateSummary();
@@ -524,12 +546,17 @@ form.addEventListener("submit", async (event) => {
   const settings = currentSettings();
   await runAction(settings.render_video ? "正在生成谱面和 MP4…" : "正在生成谱面…", async () => {
     const payload = { settings };
+    if (specialist.value) payload.specialist = specialist.value;
     if (settings.input_mode === "audio" && catalog) payload.expected_version = catalog.active;
     generated = await bridge.apiPost("generate", payload);
-    showPreview("已生成", generated.tja, generated.changed_hits);
-    const modelName = generated.model.endsWith("-audio8") ? "Audio8 " + (generated.model_name || "") : "First8";
+    showPreview("已生成", generated.tja, generated.changed_hits, generated.added_hits);
+    const modelName = generated.base_model
+      ? generated.model_name
+      : generated.model.endsWith("-audio8") ? "Audio8 " + (generated.model_name || "") : "First8";
+    const additions = generated.added_32 == null ? "" : generated.added_32
+      ? " · 绿色标出 " + generated.added_32 + " 处 32 分加打" : " · 本段无合适的 32 分落点";
     const colors = generated.color_style ? " · " + styleNames[generated.color_style] + " · 温度 " + generated.temperature : "";
-    generationDetails.textContent = modelName + colors + " · " + generated.beats + " 拍 · " + generated.hits + " 打 · 种子 " + generated.seed;
+    generationDetails.textContent = modelName + additions + colors + " · " + generated.beats + " 拍 · " + generated.hits + " 打 · 种子 " + generated.seed;
     if (generated.big_style) {
       const [lo, hi] = generated.bpm_range.map((v) => Number(v.toFixed(2)));
       const tempo = generated.bpm_changes ? lo + "～" + hi + " BPM · 变速 " + generated.bpm_changes + " 次" : lo + " BPM";
@@ -537,7 +564,8 @@ form.addEventListener("submit", async (event) => {
         " · " + generated.duration.toFixed(2) + " 秒 · 大饼（" + bigNames[generated.big_style] + "）" +
         " " + generated.big_before + " → " + generated.big_after + "（调整 " + generated.big_changed + " 打）";
     }
-    generationDetails.title = "模型 " + generated.model;
+    generationDetails.title = "模型 " + generated.model +
+      (generated.base_model ? " · 基础模型 " + generated.base_model + " " + (generated.base_version || "") : "");
     generationDetails.hidden = false;
     downloadGeneratedButton.hidden = false;
     showVideo(generated.video_mp4);

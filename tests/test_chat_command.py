@@ -304,6 +304,36 @@ def _restore_astrbot_stubs(saved):
 
 
 class CommandParserTests(unittest.TestCase):
+    def test_model_is_an_explicit_request_only_allowlist(self):
+        for audio, args in (
+            (False, '180 9.5 【32】 模型＝雨燕 title="model=R1"'),
+            (True, "9.5 里 MODEL=Swift32 【16，32】 偏复合"),
+        ):
+            spec = chat_audio.parse_tja_command(args, has_audio=audio)
+            self.assertEqual(spec.specialist, "swift32")
+            self.assertIn(32, spec.allowed_subdivisions)
+            self.assertEqual(spec.base_subdivisions, (16,))
+        self.assertIsNone(
+            chat_audio.parse_tja_command("title=模型=雨燕", has_audio=True).specialist
+        )
+        for item in (
+            "R1",
+            "audio8",
+            "audio8-r2",
+            "audio8-r4-gru",
+            "first8",
+            "main",
+            "../swift32",
+            "",
+            "雨燕 model=swift32",
+            "雨燕 【16，24】",
+        ):
+            with (
+                self.subTest(model=item),
+                self.assertRaises(chat_audio.CommandUsageError),
+            ):
+                chat_audio.parse_tja_command("模型=" + item, has_audio=True)
+
     def test_style_and_temperature_are_audio_only(self):
         for token, style in (
             ("偏体力", "stamina"),
@@ -809,12 +839,13 @@ class TjaCommandIntegrationTests(unittest.TestCase):
             generate.assert_not_called()
         self.assertTrue(event.stopped)
         self.assertEqual(len(event.sent), 1)
-        self.assertEqual(len(event.sent[0].chain), 1)
+        self.assertEqual(len(event.sent[0].chain), 2)
+        self.assertIn("模型=雨燕", event.sent[0].chain[1].text)
         image = event.sent[0].chain[0]
         self.assertIsInstance(image, Image)
         self.assertEqual(image.data, expected)
 
-    def test_cmd_tja_help_sends_only_bundled_image_and_skips_audio(self):
+    def test_cmd_tja_help_sends_image_and_specialist_hint_and_skips_audio(self):
         for event in (
             _FakeEvent("/tja help"),
             _FakeEvent(
@@ -835,6 +866,46 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         self._assert_help_image(
             _FakeEvent("/TJA   ", group_id="", chain=[_Reply(chain=[_Plain("你好")])])
         )
+
+    def test_specialist_chat_preserves_admin_selection_in_both_modes(self):
+        self.plugin.model.switch("audio8-r4-gru", "audio8-r2")
+        saved = self.data_dir / "audio8-selection.json"
+        pin = saved.read_bytes()
+        wav = _write_test_wav(
+            self.data_dir / "drums.wav", duration=10, pulses_per_beat=4
+        )
+        for audio in (False, True):
+            chain = (
+                [_Reply(chain=[_Record(file="drums.wav", converted=wav)])]
+                if audio
+                else []
+            )
+            command = "/tja 180 10.5 【16，32】 模型=雨燕"
+            if audio:
+                command += " 大饼=关闭"
+            event = _FakeEvent(command, chain=chain)
+            with (
+                self.subTest(audio=audio),
+                patch.object(
+                    self.main_mod, "render_mp4", return_value=b"mp4"
+                ) as render,
+            ):
+                self.assertEqual(self._run_command(event), [])
+                self._assert_notice_and_video(event)
+                chart, bars = render.call_args.args
+                self.assertEqual(chart.model_version, "swift32")
+                self.assertTrue(chart.model_run.endswith("-swift32"))
+                self.assertTrue(any(len(bar) == 32 for bar in bars))
+                if audio:
+                    self.assertTrue(set("".join(bars)) <= set("012"))
+                self.assertEqual(saved.read_bytes(), pin)
+        for name in ("audio8-r1", "R3", "first8"):
+            event = _FakeEvent("/tja 180 模型=" + name)
+            (error,) = self._run_command(event)
+            self.assertIn("特化模型", error.chain[0].text)
+            self.assertFalse(event.sent)
+        self.assertEqual(self.plugin.model.audio_release.id, "audio8-r4-gru")
+        self.assertEqual(saved.read_bytes(), pin)
 
     def test_cmd_tja_without_args_with_quoted_audio_auto_generates(self):
         wav = _write_test_wav(self.data_dir / "beat.wav", duration=10, bpm=180)

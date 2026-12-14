@@ -8,9 +8,10 @@ from tempfile import NamedTemporaryFile
 from threading import Lock
 
 from .audio8 import AudioEightModel
-from .chart import ChartConfigError, ChartRequest
+from .chart import ChartConfigError, ChartRequest, audio_difficulty_constant
 from .first8 import FirstEightModel, GenerationOptions
 from .releases import LEGACY, RELEASES, STABLE, score_report
+from .specialists import SPECIALISTS, specialist_catalog, specialist_for
 
 
 class InferenceBusyError(RuntimeError):
@@ -21,6 +22,7 @@ class ChartGenerator:
     def __init__(self, data_dir: Path | None = None):
         self._lock = Lock()
         self._parameters = FirstEightModel()
+        self._specialists = {item.code: item() for item in SPECIALISTS}
         self._file = None if data_dir is None else data_dir / "audio8-selection.json"
         self._audio, self._warning, self._pinned = self._restore()
         try:
@@ -79,6 +81,7 @@ class ChartGenerator:
             "warning": self._warning,
             "pinned": self._pinned,
             "versions": [r.describe() for r in RELEASES.values()],
+            "specialists": specialist_catalog(),
             "benchmark": score_report(),
             "test_benchmark": score_report(test=True),
         }
@@ -132,8 +135,18 @@ class ChartGenerator:
                         "当前 Audio8 R1 不支持指定配色，请去掉风格和温度后重试。"
                     )
                 model = self._audio
+            specialist = None
+            if options.specialist is not None:
+                specialist = self._specialists[specialist_for(options.specialist).code]
             if on_start is not None:
                 on_start()
-            return model.generate(chart, options)
+            result = model.generate(chart, options)
+            if specialist is None:
+                return result
+            return specialist.apply(
+                chart,
+                result,
+                audio_difficulty_constant(options.source_constant, chart.level),
+            )
         finally:
             self._lock.release()

@@ -1,3 +1,4 @@
 # Model SHA-256 pins refer to the exact bytes on Windows and Linux.
 models/audio8/**/palette.json -text
 models/audio8/**/*.onnx binary
+models/swift32/**/*.onnx binary

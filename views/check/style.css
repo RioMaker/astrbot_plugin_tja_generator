@@ -137,6 +137,7 @@ pre {
 #size-compare label { font-size: .84rem; cursor: pointer; font-weight: 600; }
 #size-before { vertical-align: middle; accent-color: var(--accent); }
 .resized { color: #182337; background: #ffd783; border-radius: .12rem; font-weight: 700; }
+.added-hit { color: #102f27; background: #7eedbd; border-radius: .12rem; font-weight: 700; }
 #video-result { margin-bottom: .75rem; }
 #video-preview { display: block; width: 100%; max-height: 38vh; aspect-ratio: 16 / 9; background: #121827; border-radius: .6rem; }
 #video-result:not([hidden]) + p + pre { max-height: 9rem; }

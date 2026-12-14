@@ -1,0 +1,23 @@
+{
+  "run": "20261214-151221-swift32",
+  "dataset": "ese-8bar-grid48-v1",
+  "manifest_sha256": "dd8334a30bc3417d12e216f2e71917bf2b63663daf8da3814fcc0907abed68d2",
+  "seed": 3201,
+  "epochs": 40,
+  "lr": 0.005,
+  "batch": 128,
+  "torch": "2.11.0+cpu",
+  "onnxruntime": "1.23.2",
+  "numpy": "2.2.4",
+  "split": "train",
+  "files": 2061,
+  "bars": 141341,
+  "candidates": 1026854,
+  "positive_files": 39,
+  "don": 307,
+  "kat": 291,
+  "parameters": 986,
+  "checked_slots": 1622,
+  "max_error": 1.430511474609375e-06,
+  "sha256": "1c7e37b94a618d54d4434961d5b8d93441f36ebf64dbf9aa0303a5790c9d1a38"
+}

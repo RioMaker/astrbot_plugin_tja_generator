@@ -44,6 +44,33 @@ class PageDefaultTests(unittest.IsolatedAsyncioTestCase):
     async def read(self):
         return (await self.plugin.settings())["settings"]
 
+    async def test_specialist_is_separate_from_releases_and_page_defaults(self):
+        catalog = await self.plugin.models()
+        self.assertIn("swift32", {m["code"] for m in catalog["specialists"]})
+        self.assertNotIn("swift32", {m["id"] for m in catalog["versions"]})
+        settings = {
+            "model": {"seed": 17, "subdivision": "16"},
+            "chart": {"bpm": 180, "difficulty_constant": 9.5, "beats": 32},
+        }
+        payload = {"settings": settings, "render_video": False}
+        generate = self.plugin.generate
+        main = await self.post(generate, payload)
+        other = await self.post(generate, dict(payload, specialist="swift32"))
+        self.assertEqual(other["base_model"], main["model"])
+        self.assertEqual(other["model_version"], "swift32")
+        self.assertGreater(other["added_32"], 0)
+        self.assertEqual(other["hits"], main["hits"] + other["added_32"])
+        self.assertEqual(main, await self.post(generate, payload))
+        for value in ("audio8-r3", "", [], None):
+            bad = await self.post(generate, dict(payload, specialist=value))
+            self.assertEqual(bad["status"], 400)
+        self.assertEqual(
+            (await self.save({"specialist": "swift32"}, await self.read()))["status"],
+            400,
+        )
+        self.assertEqual(self.config, self.initial)
+        self.write.assert_not_called()
+
     async def save(self, changes, expected):
         return await self.post(
             self.plugin.settings, {"settings": changes, "expected": expected}

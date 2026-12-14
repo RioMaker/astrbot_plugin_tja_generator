@@ -98,6 +98,13 @@
               <label><input type="radio" name="input_mode" value="parameters" checked><svg aria-hidden="true"><use href="#tune"/></svg>纯参数 <small>First8</small></label>
               <label><input type="radio" name="input_mode" value="audio"><svg aria-hidden="true"><use href="#wave"/></svg>音频配谱 <small id="audio-model">Audio8</small></label>
             </fieldset>
+            <div class="field" id="specialist-field" hidden>
+              <label class="field-name" for="specialist">生成模型（本次使用）</label>
+              <select id="specialist" aria-describedby="specialist-hint">
+                <option value="">主模型</option>
+              </select>
+              <small id="specialist-hint"></small>
+            </div>
             <div id="audio-fields" class="fields" hidden>
               <p id="audio-version" class="hint"></p>
             </div>
@@ -149,7 +156,7 @@
           <p id="generation-details" hidden></p>
           <div id="size-compare" hidden>
             <label><input type="checkbox" id="size-before"> 查看调整前</label>
-            <span class="hint">高亮处为大小变化。仅切换文字预览，视频和下载保留 R4 结果。</span>
+              <span class="hint">黄色标出大小变化。仅切换文字预览，视频和下载保留 R4 结果。</span>
           </div>
           <div id="video-result" hidden>
             <video id="video-preview" aria-label="谱面视频预览" controls playsinline preload="metadata"></video>

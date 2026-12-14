@@ -1,0 +1,38 @@
+{
+  "run": "20261214-151221-swift32",
+  "sha256": "1c7e37b94a618d54d4434961d5b8d93441f36ebf64dbf9aa0303a5790c9d1a38",
+  "raw_charts": {
+    "split": "test",
+    "files": 269,
+    "bars": 16952,
+    "candidates": 124875,
+    "positive_files": 2,
+    "don": 22,
+    "kat": 32,
+    "true_positive": 45,
+    "false_positive": 38756,
+    "color_correct": 52
+  },
+  "generation": {
+    "split": "test",
+    "dataset": "ese-8bar-grid48-v1",
+    "windows": 686,
+    "groups": 107,
+    "grid": 16,
+    "temperature": 0.75,
+    "style": "balanced",
+    "seed": 17,
+    "reference_hits": 43294,
+    "base": "audio8-r2",
+    "base_hashes": {
+      "placement": "ec1ee13a451f10c6ca306ae305db0a0c627b4a4a6ba67f3aa0e388282fc299b2",
+      "color": "56341e0ded3648cbd514cd7f474b2615a47308b410d288906bd0ceca0751712e",
+      "palette": "1cc4eea9f5b1ddc9995b1dda50fadc7fb6dce7123868009d79816c0f8b1f4ade",
+      "gru": ""
+    },
+    "base_hits": 42097,
+    "windows_with_32": 660,
+    "inserted": 3249,
+    "adjacent_32": 6009
+  }
+}

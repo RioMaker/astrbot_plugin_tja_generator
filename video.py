@@ -124,6 +124,8 @@ def _model_watermark(run: str, release: str = "") -> str:
     if not match:
         return run
     version, name = match.groups()
+    if release == name:
+        return f"{name.capitalize()}  ·  {version}"
     edition = (
         " " + release.removeprefix("audio8-").replace("-", " ").upper()
         if release
