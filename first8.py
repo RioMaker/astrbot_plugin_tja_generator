@@ -330,6 +330,8 @@ class GenerationOptions:
     auto_sections: bool = False
     # Reuse the decoded track from beat detection for Audio8 in this request only.
     audio_pcm: np.ndarray | None = field(default=None, repr=False, compare=False)
+    expected_version: str | None = None
+    require_audio_controls: bool = False
 
     @classmethod
     def from_config(
@@ -357,9 +359,18 @@ class GenerationOptions:
         if not isinstance(model, Mapping):
             raise ChartConfigError("请重新保存「模型参数」。")
         pressure = model.get("pressure", "mid")
-        style = model.get("style", "complex")
+        audio = chart.mode == "audio"
+        style = (
+            model.get("audio_style", "balanced")
+            if audio
+            else model.get("style", "complex")
+        )
         grid = model.get("subdivision", "16")
-        if pressure not in PRESSURES or style not in STYLES or grid not in SUBDIVISIONS:
+        if (
+            pressure not in PRESSURES
+            or (style not in STYLES and not (audio and style == "balanced"))
+            or grid not in SUBDIVISIONS
+        ):
             raise ChartConfigError("请从列表中选择局部压力、配色倾向和每小节细分。")
         if bar_pressures is not None and (
             not bar_pressures or any(item not in PRESSURES for item in bar_pressures)
@@ -403,7 +414,7 @@ class GenerationOptions:
             planned_p, planned_s, planned_sub, planned_roles = plan_parameter_sections(
                 chart.measures,
                 pressure=pressure,
-                style=style,
+                style="complex" if audio else style,
                 source_constant=constant or None,
                 allowed_subdivisions=allowed_subdivisions,
             )
@@ -427,7 +438,12 @@ class GenerationOptions:
         sampling = config.get("sampling", {})
         if not isinstance(sampling, Mapping):
             raise ChartConfigError("请重新保存「高级采样参数」。")
-        temperature = _number(sampling.get("temperature", cls.temperature), "采样温度")
+        temperature = _number(
+            sampling.get("audio_temperature", 0.75)
+            if audio
+            else sampling.get("temperature", cls.temperature),
+            "采样温度",
+        )
         if not 0.1 <= temperature <= 2.0:
             raise ChartConfigError("采样温度应为 0.1～2.0。")
         top_p = _number(sampling.get("top_p", cls.top_p), "累计概率阈值（Top-p）")
@@ -628,7 +644,10 @@ class FirstEightModel:
                     if options.bar_rhythm_roles
                     else None
                 )
-                features = features_table[(p_name, s_name)]
+                # A caller may reuse Audio8 options when returning to First8.
+                features = features_table[
+                    (p_name, "complex" if s_name == "balanced" else s_name)
+                ]
                 (logits,) = session.run(
                     ["logits"],
                     {"tokens": window[:, : local_step + 1], "features": features},

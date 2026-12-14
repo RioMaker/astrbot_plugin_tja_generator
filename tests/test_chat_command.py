@@ -292,6 +292,34 @@ def _restore_astrbot_stubs(saved):
 
 
 class CommandParserTests(unittest.TestCase):
+    def test_style_and_temperature_are_audio_only(self):
+        for token, style in (
+            ("偏体力", "stamina"),
+            ("偏复合", "complex"),
+            ("均衡", "balanced"),
+        ):
+            spec = chat_audio.parse_tja_command(
+                f"9.0 里 {token} 温度=0.75", has_audio=True
+            )
+            self.assertEqual(
+                (spec.style, spec.temperature, spec.course), (style, 0.75, "Edit")
+            )
+        for text in (
+            "复合 体力",
+            "均衡 均衡",
+            "temp=0.5 温度=1",
+            "温度=NaN",
+            "温度=0",
+            "temp=2.1",
+        ):
+            with (
+                self.subTest(text=text),
+                self.assertRaises(chat_audio.CommandUsageError),
+            ):
+                chat_audio.parse_tja_command(text, has_audio=True)
+        with self.assertRaises(chat_audio.CommandUsageError):
+            chat_audio.parse_tja_command("180 复合", has_audio=False)
+
     def test_parses_bpm_rating_and_course_variants(self):
         spec = chat_audio.parse_tja_command("180", has_audio=False)
         self.assertEqual(
@@ -559,6 +587,58 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         self.config = _FakeConfig(cfg, SCHEMA)
         self.plugin = self.main_mod.TjaGenerator(self.context, self.config)
 
+    def test_api_rejects_bad_requests_and_stale_switches_and_unloads(self):
+        routes = {
+            route.rsplit("/", 1)[-1]: methods
+            for route, _, methods, _ in self.context.registered_web_apis
+        }
+        self.assertEqual((routes["models"], routes["switch"]), (["GET"], ["POST"]))
+
+        def switch(payload):
+            with patch.object(
+                self.main_mod.request,
+                "json",
+                AsyncMock(return_value=payload),
+                create=True,
+            ):
+                return asyncio.run(self.plugin.switch_model())
+
+        catalog = asyncio.run(self.plugin.models())
+        payload = {"version": "audio8-r3", "expected": catalog["active"]}
+        for invalid in (
+            None,
+            {},
+            [],
+            {"version": "audio8-r3"},
+            dict(payload, version="unknown"),
+        ):
+            self.assertEqual(switch(invalid)["status"], 400)
+        with patch.object(
+            self.plugin.model, "_save", side_effect=OSError("private path")
+        ):
+            failure = switch(payload)
+            self.assertEqual(failure["status"], 503)
+            self.assertNotIn("private path", failure["error"])
+        self.assertEqual(switch(payload)["active"], "audio8-r3")
+        self.assertEqual(switch(payload)["status"], 409)
+        asyncio.run(self.plugin.terminate())
+        self.assertEqual(self.context.registered_web_apis, [])
+
+    def test_chat_override_and_saved_audio_settings(self):
+        path = self.data_dir / "music.wav"
+        _write_test_wav(path, duration=6.0)
+        audio = chat_audio.ChatAudio(path, path.name, "music", "file")
+        self.config["model"]["audio_style"] = "stamina"
+        self.config["sampling"]["audio_temperature"] = 1.1
+        for args, expected in (
+            ("9 里 偏复合 temp=0.55", ("complex", 0.55)),
+            ("9 里", ("stamina", 1.1)),
+        ):
+            spec = chat_audio.parse_tja_command(args, has_audio=True)
+            chart, options = self.plugin._build_chat_request(spec, audio)
+            result = self.plugin.model.generate(chart, options)
+            self.assertEqual((result["color_style"], result["temperature"]), expected)
+
     def test_page_uses_audio8_with_manual_timing_and_both_grid_modes(self):
         folder = self.data_dir / "files" / "audio_files"
         folder.mkdir(parents=True)
@@ -570,7 +650,8 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         }
         for grid in ("16", "auto"):
             with self.subTest(grid=grid):
-                settings["model"] = {"subdivision": grid}
+                settings["model"] = {"subdivision": grid, "audio_style": "stamina"}
+                settings["sampling"] = {"audio_temperature": 1.15}
                 with (
                     patch.object(
                         self.main_mod.request,
@@ -586,6 +667,13 @@ class TjaCommandIntegrationTests(unittest.TestCase):
                 ):
                     result = asyncio.run(self.plugin.generate())
                 self.assertEqual(result["model"], "20261212-152124-audio8")
+                self.assertEqual(result["model_version"], "audio8-r2")
+                self.assertEqual(
+                    (result["color_style"], result["temperature"]), ("stamina", 1.15)
+                )
+                self.assertEqual(
+                    render.call_args.args[0].model_version, result["model_version"]
+                )
                 self.assertEqual(render.call_args.args[0].model_run, result["model"])
                 self.assertIn("WAVE:pulse.wav\nOFFSET:-0.3\n", result["tja"])
                 self.assertIn("#MEASURE 1/4", result["tja"])

@@ -16,12 +16,52 @@
         <p>以插件设置为初始值，在这里调整本次谱面并导出。</p>
       </div>
     </header>
+    <nav class="pages" aria-label="TJA 工具">
+      <button type="button" id="open-generator" aria-controls="generation-form" aria-pressed="true">生成谱面</button>
+      <button type="button" id="open-models" aria-controls="model-page" aria-pressed="false">模型版本</button>
+      <span id="active-release">读取 Audio8 版本中…</span>
+    </nav>
+    <section id="model-page" class="panel-stack" aria-label="模型版本" hidden>
+      <section class="panel history">
+        <div class="model-heading">
+          <h2>Audio8 版本历史</h2>
+          <button id="refresh-models" type="button">刷新</button>
+        </div>
+        <p class="explain">选择后会影响管理面板和 QQ 引用音频的后续生成。纯参数模式继续使用 First8。</p>
+        <p id="model-status" class="status" role="status" aria-live="polite" hidden></p>
+        <div id="release-list"></div>
+        <div id="confirm-switch" hidden>
+          <p id="switch-text"></p>
+          <div class="actions">
+            <button type="button" id="apply-switch" class="primary">确认并保存</button>
+            <button type="button" id="cancel-switch">取消</button>
+          </div>
+        </div>
+      </section>
+      <section class="panel benchmark">
+        <div class="model-heading">
+          <h2>离线评分</h2>
+          <label class="split-label">评分数据
+            <select id="score-split">
+              <option value="test">独立测试集</option>
+              <option value="val">验证集</option>
+            </select>
+          </label>
+        </div>
+        <p id="score-sample" class="explain"></p>
+        <div class="score-scroll" tabindex="0" role="region" aria-label="各版本指标对比">
+          <table id="score-table" aria-label="Audio8 离线评分"></table>
+        </div>
+        <p id="score-note" class="explain"></p>
+      </section>
+    </section>
     <form class="workspace" id="generation-form" novalidate>
       <fieldset class="editor" id="editor" aria-label="谱面设置" disabled>
         <div id="chart-fields"></div>
         <section class="panel source-panel" id="source-panel" hidden>
           <h2>制谱方式与音频</h2>
           <div class="fields" id="source-fields"></div>
+          <p class="status" id="audio-version" hidden></p>
         </section>
         <div class="panel-stack" id="model-fields"></div>
       </fieldset>

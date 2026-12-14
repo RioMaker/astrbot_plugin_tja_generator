@@ -1,0 +1,239 @@
+"""Score bundled Audio8 releases through the plugin's real ONNX paths.
+
+Run Python -B tools/score_audio8.py MODEL_ROOT OUTPUT.json. Only aggregate values
+are exported. No song names, features, chart excerpts or absolute paths.
+"""
+
+import argparse
+import hashlib
+import json
+import sys
+from dataclasses import replace
+from fractions import Fraction
+from importlib import import_module
+from pathlib import Path
+
+import numpy as np
+
+PLUGIN = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PLUGIN.parent))
+audio = import_module(f"{PLUGIN.name}.audio8")
+releases = import_module(f"{PLUGIN.name}.releases")
+coloring = import_module(f"{PLUGIN.name}.coloring")
+base_run = "20261212-152124-audio8"
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def summarize(truth, pred):
+    a, b = truth > 0, pred > 0
+    both = a & b
+
+    def ratio(x, y):
+        return round(float(x) / max(int(y), 1), 7)
+
+    def patterns(arr):
+        pair_count = switch = 0
+        four = np.zeros(16)
+        for grid in arr:
+            t = np.flatnonzero(grid)
+            v = grid[t] % 2
+            fast = np.diff(t) <= 3
+            pair_count += fast.sum()
+            switch += ((v[1:] != v[:-1]) & fast).sum()
+            if len(t) >= 4:
+                mask = fast[:-2] & fast[1:-1] & fast[2:]
+                codes = np.lib.stride_tricks.sliding_window_view(v, 4)[mask] @ [
+                    8,
+                    4,
+                    2,
+                    1,
+                ]
+                four += np.bincount(codes, minlength=16)
+        return ratio(switch, pair_count), four / max(1, four.sum())
+
+    target, ref = patterns(truth)
+    change, hist = patterns(pred)
+    # An isolated 16th run in the prediction, with all its hits present in the reference.
+    correct = (truth % 2) == (pred % 2)
+    runs = {k: [] for k in (3, 5, 7)}
+    for i, grid in enumerate(pred):
+        pos = np.flatnonzero(grid)
+        for start, end in coloring.burst_bounds(pos):
+            group = pos[start:end]
+            if (
+                len(group) in runs
+                and group[0] > 3
+                and group[-1] < 380
+                and group[-1] - group[0] == (len(group) - 1) * 3
+                and both[i, group].all()
+            ):
+                runs[len(group)].append(correct[i, group].all())
+
+    def f1(x, y):
+        return ratio(2 * (x & y).sum(), x.sum() + y.sum())
+
+    return {
+        "hits": int(b.sum()),
+        "common": int(both.sum()),
+        "triples": len(runs[3]),
+        "onset": f1(a, b),
+        "color": ratio((correct & both).sum(), both.sum()),
+        "size": ratio((((truth >= 3) == (pred >= 3)) & both).sum(), both.sum()),
+        "note_macro": round(
+            sum(f1(truth == v, pred == v) for v in (1, 2, 3, 4)) / 4, 7
+        ),
+        "triple": ratio(sum(runs[3]), len(runs[3])) if runs[3] else None,
+        "five_correct": int(sum(runs[5])),
+        "fives": len(runs[5]),
+        "seven_correct": int(sum(runs[7])),
+        "sevens": len(runs[7]),
+        "switch_rate": change,
+        "target_switch": target,
+        "tv4": round(float(abs(hist - ref).sum() / 2), 7),
+    }
+
+
+def style_rates(model, mel, chart, options, balanced):
+    ticks = np.flatnonzero(balanced)
+    pairs = [
+        np.arange(a + 1, b) for a, b in coloring.burst_bounds(ticks * 3) if b - a >= 3
+    ]
+    if sum(map(len, pairs)) < 8:
+        return None
+    pairs = np.concatenate(pairs)
+    rates = []
+    for style in coloring.STYLES:
+        grid = balanced
+        if style != options.style:
+            other = model.generate_features(mel, chart, replace(options, style=style))
+            grid = np.array([int(t) for bar in other["bars"] for t in bar])
+            np.testing.assert_equal(grid > 0, balanced > 0)
+            np.testing.assert_equal(grid >= 3, balanced >= 3)
+        bits = grid[ticks] % 2
+        rates.append(float(np.mean(bits[pairs] != bits[pairs - 1])))
+    if rates != sorted(rates):
+        raise ValueError("Style ordering failed")
+    return rates
+
+
+def score(root, split):
+    sys.path.insert(0, str(root / "src"))
+    from model import read_split
+    from tja import load_json
+
+    cfg = load_json(root / "runs" / base_run / "config.json")
+    sets = root / "data" / "sets"
+    meta = load_json(root / "weights" / base_run / "metadata.json")
+    if any(
+        digest(sets / cfg[k] / "manifest.json") != v
+        for k, v in meta["manifest_sha256"].items()
+    ):
+        raise ValueError("dataset mismatch")
+    rows = read_split(sets / cfg["dataset"], split)
+    labels = {
+        (r["path"], r["course"]): r
+        for r in read_split(sets / cfg["labels"], "labels")
+        if r["split"] == split
+    }
+    features = sets / cfg["audio"]
+    manifest = load_json(features / "manifest.json")
+    truth = np.array([[int(t) for t in r["grid"]] for r in rows], np.int8)
+    report = {
+        "split": split,
+        "dataset": cfg["dataset"],
+        "windows": len(rows),
+        "groups": len({r["group"] for r in rows}),
+        "grid": 16,
+        "temperature": 0.75,
+        "style": "balanced",
+        "seed": 17,
+        "reference_hits": int((truth > 0).sum()),
+        "versions": {},
+    }
+    old = None
+    for release in releases.RELEASES.values():
+        model = audio.AudioEightModel(release)
+        model.verify()
+        last = None
+        results = []
+        rates = []
+        for i, r in enumerate(rows):
+            label = labels[r["path"], r["course"]]
+            key = label["audio_sha256"]
+            if key != last:
+                file = features / (key + ".npy")
+                if (
+                    manifest["files"][key]["split"] != split
+                    or digest(file) != manifest["files"][key]["sha256"]
+                ):
+                    raise ValueError("audio feature mismatch")
+                mel = np.load(file, allow_pickle=False)
+                last = key
+            chart = audio.ChartRequest(
+                "audio",
+                "",
+                "score",
+                "Edit" if r["course"] == "ura" else "Oni",
+                8,
+                float(r["bpm"]),
+                -float(Fraction(r["start_seconds"])),
+                32,
+                "",
+                False,
+            )
+            options = audio.GenerationOptions(
+                "mid",
+                report["style"],
+                16,
+                label["constant"],
+                report["seed"] + i,
+                temperature=report["temperature"],
+            )
+            res = model.generate_features(mel, chart, options)
+            results.append([int(t) for bar in res["bars"] for t in bar])
+            if release.palette:
+                values = style_rates(model, mel, chart, options, np.array(results[-1]))
+                if values is not None:
+                    rates.append(values)
+        pred = np.zeros_like(truth)
+        pred[:, ::3] = np.array(results, np.int8)
+        if release == releases.LEGACY:
+            archive = load_json(root / "eval" / base_run / split / "predictions.json")
+            if any(
+                r["id"] != v["id"] or "".join(map(str, g)) != v["grid"]
+                for r, v, g in zip(rows, archive, pred, strict=True)
+            ):
+                raise ValueError("R1 failed exact replay")
+        if old is not None:
+            np.testing.assert_equal(old > 0, pred > 0)
+            np.testing.assert_equal(old >= 3, pred >= 3)
+        old = pred
+        entry = {
+            "hashes": release.describe()["hashes"],
+            "scores": summarize(truth, pred),
+        }
+        if rates:
+            entry["scores"]["style_windows"] = len(rates)
+            entry["scores"]["ordered"] = sum(len(set(row)) == 3 for row in rates)
+            for name, value in zip(
+                coloring.STYLES, np.mean(rates, axis=0), strict=True
+            ):
+                entry["scores"][name] = round(float(value), 7)
+        report["versions"][release.id] = entry
+        print(release.id, entry["scores"])
+    return report
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--split", choices=("val", "test"), default="val")
+    args = parser.parse_args()
+    data = score(args.root, args.split)
+    with args.output.open("x", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+        f.write("\n")

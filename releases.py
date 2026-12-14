@@ -1,0 +1,127 @@
+"""Local allowlist. A release pins weights, decoding strategy and calibration data."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+from .coloring import read_palette
+from .first8 import MODEL_DIR, load_cpu_session
+
+
+@dataclass(frozen=True)
+class AudioRelease:
+    id: str
+    name: str
+    date: str
+    description: str
+    run: str
+    placement: str
+    color: str
+    directory: str = ""
+    palette: str = ""
+    gru: str = ""
+    extras: str = ""
+
+    def load(self, root: Path):
+        directory = root / self.directory
+        manifest = json.loads((directory / "manifest.json").read_text("utf-8"))
+        if (
+            manifest["run"] != self.run
+            or manifest["placement"]["sha256"] != self.placement
+            or manifest["color"]["sha256"] != self.color
+        ):
+            raise ValueError("Audio8 训练批次或校验清单不匹配")
+        placement = load_cpu_session(directory / "placement.onnx", self.placement)
+        color = load_cpu_session(directory / "color.onnx", self.color)
+        return placement, color, self.run
+
+    def load_colors(self, root: Path):
+        folder = root / self.extras
+        data = (folder / "palette.json").read_bytes()
+        if hashlib.sha256(data).hexdigest() != self.palette:
+            raise ValueError("Audio8 配色统计校验失败")
+        stats = read_palette(data, self.run)
+        gru = (
+            load_cpu_session(folder / "color_gru.onnx", self.gru) if self.gru else None
+        )
+        return stats, gru
+
+    def describe(self):
+        return {
+            "id": self.id,
+            "name": self.name,
+            "date": self.date,
+            "description": self.description,
+            "run": self.run,
+            "style_controls": bool(self.palette),
+            "hashes": {
+                "placement": self.placement,
+                "color": self.color,
+                "palette": self.palette,
+                "gru": self.gru,
+            },
+        }
+
+
+_BASE = {
+    "run": "20261212-152124-audio8",
+    "placement": "ec1ee13a451f10c6ca306ae305db0a0c627b4a4a6ba67f3aa0e388282fc299b2",
+    "color": "56341e0ded3648cbd514cd7f474b2615a47308b410d288906bd0ceca0751712e",
+}
+_COLORS = dict(
+    **_BASE,
+    extras="20261214",
+    palette="1cc4eea9f5b1ddc9995b1dda50fadc7fb6dce7123868009d79816c0f8b1f4ade",
+)
+LEGACY = AudioRelease(
+    "audio8-r1",
+    "R1 · 原版",
+    "2026-12-12",
+    "保留原始逐打采样。风格和温度不参与音频配色。",
+    **_BASE,
+)
+STABLE = AudioRelease(
+    "audio8-r2",
+    "R2 · 复合",
+    "2026-12-14",
+    "用训练谱校正三、五、七连配色，支持三档复合风格和温度。",
+    **_COLORS,
+)
+EXPERIMENTAL = AudioRelease(
+    "audio8-r3",
+    "R3 · GRU",
+    "2026-12-14",
+    "实验版本。独立配色网络参考前后打距与连段位置，保留复合风格控制。",
+    **_COLORS,
+    gru="bdcca39560ebcb95672f48ea652072e6d91707129baad74aa2ceeb9ea046c24b",
+)
+RELEASES = {r.id: r for r in (STABLE, EXPERIMENTAL, LEGACY)}
+SCORES = MODEL_DIR / "audio8" / "scores.json"
+TEST_SCORES = MODEL_DIR / "audio8" / "scores-test.json"
+
+
+def score_report(*, test=False):
+    """A missing scorecard must not disable switching or label a new graph with old scores."""
+    try:
+        path = TEST_SCORES if test else SCORES
+        data = json.loads(path.read_text("utf-8"))
+        if data["split"] != ("test" if test else "val"):
+            return None
+        scores = data.pop("versions")
+        data["versions"] = {
+            key: item["scores"]
+            for key, item in scores.items()
+            if key in RELEASES
+            and item["hashes"] == RELEASES[key].describe()["hashes"]
+            and isinstance(item["scores"], dict)
+            and all(
+                value is None or (type(value) in (int, float) and 0 <= value < 1e12)
+                for value in item["scores"].values()
+            )
+        }
+        return data
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None

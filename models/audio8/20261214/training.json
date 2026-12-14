@@ -1,0 +1,21 @@
+{
+  "source": "20261212-152124-audio8",
+  "source_sha256": "0b6c39c94c53fbb14214fa336549546df581d0294425545591c5c54abe288094",
+  "split": "train",
+  "windows": 5429,
+  "hits": 342904,
+  "seed": 2718,
+  "epochs": 7,
+  "parameters": 20425,
+  "manifests": {
+    "dataset": "dd8334a30bc3417d12e216f2e71917bf2b63663daf8da3814fcc0907abed68d2",
+    "labels": "74be8975e1fe0a0b04ade6a77bc738d66a80057f9c01159908ee1b49a3a30fbd",
+    "audio": "9d221187796a4d427f649b5c69fdfe30a288c27aa49140510677d6e2fd9a64d3"
+  },
+  "torch": "2.11.0+cpu",
+  "numpy": "2.2.4",
+  "onnxruntime": "1.23.2",
+  "palette": "1cc4eea9f5b1ddc9995b1dda50fadc7fb6dce7123868009d79816c0f8b1f4ade",
+  "gru": "bdcca39560ebcb95672f48ea652072e6d91707129baad74aa2ceeb9ea046c24b",
+  "checked_steps": 129
+}

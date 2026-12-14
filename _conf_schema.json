@@ -126,6 +126,14 @@
         "labels": ["偏体力（较少换色）", "偏复合（较多换色）"],
         "default": "complex"
       },
+      "audio_style": {
+        "type": "string",
+        "description": "音频配色风格",
+        "options": ["stamina", "balanced", "complex"],
+        "labels": ["偏体力（少换色）", "均衡", "偏复合（多换色）"],
+        "default": "balanced",
+        "hint": "Audio8 R2、R3 按连段控制换色倾向。没有连续三打时三档效果相同。"
+      },
       "subdivision": {
         "type": "string",
         "description": "每小节细分 / 节奏型",
@@ -158,24 +166,31 @@
   },
   "sampling": {
     "type": "object",
-    "description": "高级采样参数（仅纯参数）",
+    "description": "高级采样参数",
     "items": {
+      "audio_temperature": {
+        "type": "float",
+        "description": "音频配色温度",
+        "default": 0.75,
+        "slider": {"min": 0.1, "max": 2.0, "step": 0.05},
+        "hint": "Audio8 R2、R3 使用 0.1～2.0。越低越偏向高概率颜色，越高越随机。落点和大小音保持不变。"
+      },
       "temperature": {
         "type": "float",
-        "description": "采样温度",
+        "description": "采样温度（仅纯参数）",
         "default": 0.9,
         "slider": {"min": 0.1, "max": 2.0, "step": 0.05},
         "hint": "数值越低越偏向模型评分高的鼓点组合。"
       },
       "top_k": {
         "type": "int",
-        "description": "候选数上限（Top-k）",
+        "description": "候选数上限（Top-k，仅纯参数）",
         "default": 0,
         "hint": "范围为 0～125。填 0 时不限制，填 1 时每步选择评分最高的可用组合。"
       },
       "top_p": {
         "type": "float",
-        "description": "累计概率阈值（Top-p）",
+        "description": "累计概率阈值（Top-p，仅纯参数）",
         "default": 1.0,
         "slider": {"min": 0.01, "max": 1.0, "step": 0.01},
         "hint": "从高概率组合开始保留，直到累计概率达到设定值。填 1 时保留全部候选。"

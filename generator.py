@@ -1,10 +1,15 @@
 """Select the generator from the request, with one inference slot per plugin."""
 
+import json
+import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from threading import Lock
 
 from .audio8 import AudioEightModel
-from .chart import ChartRequest
+from .chart import ChartConfigError, ChartRequest
 from .first8 import FirstEightModel, GenerationOptions
+from .releases import LEGACY, RELEASES, STABLE, score_report
 
 
 class InferenceBusyError(RuntimeError):
@@ -12,16 +17,106 @@ class InferenceBusyError(RuntimeError):
 
 
 class ChartGenerator:
-    def __init__(self):
+    def __init__(self, data_dir: Path | None = None):
         self._lock = Lock()
-        self._audio = AudioEightModel()
         self._parameters = FirstEightModel()
+        self._file = None if data_dir is None else data_dir / "audio8-selection.json"
+        self._audio, self._warning, self._pinned = self._restore()
+        try:
+            self._audio.check_color_files()
+        except (OSError, ValueError):
+            self._audio = AudioEightModel(LEGACY)
+            self._warning = "配色文件缺失或损坏，暂用 R1。请检查安装包后重新选择版本。"
+            self._pinned = False
+
+    def _restore(self):
+        if self._file is not None:
+            try:
+                saved = json.loads(self._file.read_text("utf-8"))
+                release = RELEASES[saved["version"]]
+                if saved["hashes"] != release.describe()["hashes"]:
+                    raise ValueError("版本文件已变更")
+                return AudioEightModel(release), "", True
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, KeyError, TypeError):
+                return (
+                    AudioEightModel(LEGACY),
+                    "已保存的版本记录失效，暂用 R1。请重新选择版本。",
+                    False,
+                )
+        return AudioEightModel(STABLE), "", False
+
+    def _save(self, release):
+        if self._file is None:
+            return
+        self._file.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"version": release.id, "hashes": release.describe()["hashes"]}
+        path = None
+        try:
+            with NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=self._file.parent, delete=False
+            ) as tmp:
+                path = Path(tmp.name)
+                json.dump(payload, tmp)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            os.replace(path, self._file)
+        finally:
+            if path is not None:
+                path.unlink(missing_ok=True)
+
+    def catalog(self):
+        return {
+            "active": self._audio.release.id,
+            "default": STABLE.id,
+            "warning": self._warning,
+            "pinned": self._pinned,
+            "versions": [r.describe() for r in RELEASES.values()],
+            "benchmark": score_report(),
+            "test_benchmark": score_report(test=True),
+        }
+
+    def switch(self, version: str, expected: str):
+        if (
+            not isinstance(version, str)
+            or version not in RELEASES
+            or not isinstance(expected, str)
+            or expected not in RELEASES
+        ):
+            raise ChartConfigError("请选择列表中的 Audio8 版本。")
+        if not self._lock.acquire(blocking=False):
+            raise InferenceBusyError("模型正在使用中，请稍后再切换。")
+        try:
+            if self._audio.release.id != expected:
+                raise InferenceBusyError("当前版本已变更，请刷新后重新确认。")
+            candidate = AudioEightModel(RELEASES[version])
+            candidate.verify()
+            self._save(candidate.release)
+            self._audio, self._warning, self._pinned = (
+                candidate,
+                "",
+                self._file is not None,
+            )
+            return self.catalog()
+        finally:
+            self._lock.release()
 
     def generate(self, chart: ChartRequest, options: GenerationOptions) -> dict:
         if not self._lock.acquire(blocking=False):
             raise InferenceBusyError("正在生成另一份谱面，请稍后再试。")
         try:
-            model = self._audio if chart.mode == "audio" else self._parameters
-            return model.generate(chart, options)
+            if chart.mode != "audio":
+                return self._parameters.generate(chart, options)
+            if (
+                options.expected_version is not None
+                and options.expected_version != self._audio.release.id
+            ):
+                raise InferenceBusyError("Audio8 版本已变更，请刷新模型版本后再生成。")
+            if options.require_audio_controls and not self._audio.release.palette:
+                raise ChartConfigError(
+                    "当前 Audio8 R1 不支持指定配色，请去掉风格和温度后重试。"
+                )
+            return self._audio.generate(chart, options)
         finally:
             self._lock.release()

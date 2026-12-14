@@ -119,12 +119,13 @@ def _note_sprites(disc: Image.Image) -> dict[str, tuple[Image.Image, Image.Image
     return sprites
 
 
-def _model_watermark(run: str) -> str:
+def _model_watermark(run: str, release: str = "") -> str:
     match = re.fullmatch(r"(\d{8}-\d{6})-(.+)", run)
     if not match:
         return run
     version, name = match.groups()
-    return f"{name.capitalize()}  ·  {version}"
+    edition = " " + release.rsplit("-", 1)[-1].upper() if release else ""
+    return f"{name.capitalize()}{edition}  ·  {version}"
 
 
 def _hud_text(
@@ -222,7 +223,7 @@ def _static_white_layout(
             ImageDraw.Draw(mark),
             248,
             20,
-            _model_watermark(chart.model_run),
+            _model_watermark(chart.model_run, chart.model_version),
             14,
             "#a2a4a7",
             right_align=True,

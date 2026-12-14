@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import json
+import hashlib
 import secrets
 from functools import cached_property
 
@@ -10,13 +10,14 @@ import numpy as np
 
 from .audio_analysis import ANALYSIS_SAMPLE_RATE, AudioAnalysisError, decode_mono_pcm
 from .chart import BEATS_PER_MEASURE, ChartRequest, audio_difficulty_constant
+from .coloring import recolor
 from .first8 import (
     CELLS,
     MODEL_DIR,
     GenerationOptions,
     _compact_dense_bar,
-    load_cpu_session,
 )
+from .releases import LEGACY, AudioRelease
 
 ASSETS = MODEL_DIR / "audio8"
 HOP, N_FFT, MELS = 220, 1024, 80
@@ -135,14 +136,70 @@ def _select_hits(probabilities: np.ndarray, eligible: np.ndarray) -> list[int]:
 
 
 class AudioEightModel:
+    def __init__(self, release: AudioRelease = LEGACY):
+        self.release = release
+
     @cached_property
     def _runtime(self):
-        manifest = json.loads((ASSETS / "manifest.json").read_text("utf-8"))
-        placement = load_cpu_session(
-            ASSETS / "placement.onnx", manifest["placement"]["sha256"]
+        return self.release.load(ASSETS)
+
+    @cached_property
+    def _colors(self):
+        return self.release.load_colors(ASSETS)
+
+    def check_color_files(self):
+        """Detect a damaged optional bundle on startup without instantiating ONNX."""
+        for name, digest in (
+            ("palette.json", self.release.palette),
+            ("color_gru.onnx", self.release.gru),
+        ):
+            if digest:
+                data = (ASSETS / self.release.extras / name).read_bytes()
+                if hashlib.sha256(data).hexdigest() != digest:
+                    raise ValueError("Audio8 配色文件校验失败")
+
+    def verify(self):
+        """Run real graph calls before switching a live instance."""
+        placement, color, _ = self._runtime
+        logits, ctx = placement.run(
+            None,
+            {
+                "frames": np.zeros((1, TICKS, 255), np.float32),
+                "cond": np.zeros((1, 3), np.float32),
+            },
         )
-        color = load_cpu_session(ASSETS / "color.onnx", manifest["color"]["sha256"])
-        return placement, color, manifest["run"]
+        if (
+            logits.shape != (1, TICKS)
+            or ctx.shape != (1, TICKS, 24)
+            or not (np.isfinite(logits).all() and np.isfinite(ctx).all())
+        ):
+            raise ValueError("Audio8 落点自检失败")
+        (attr,) = color.run(
+            None,
+            {
+                "context": ctx[:, 0],
+                "history": np.zeros((1, 4), np.int64),
+                "gaps": np.full((1, 4), 13, np.int64),
+                "difficulty": np.zeros((1, 1), np.float32),
+            },
+        )
+        if attr.shape != (1, 2) or not np.isfinite(attr).all():
+            raise ValueError("Audio8 配色自检失败")
+        if self.release.palette:
+            table, gru = self._colors
+            recolor(
+                np.arange(0, 27, 3),
+                ctx[0, :9],
+                np.ones(9, np.int64),
+                np.zeros((1, 3), np.float32),
+                color,
+                table,
+                gru,
+                seed=17,
+                first_draws=np.zeros(9),
+                temperature=0.9,
+                style="balanced",
+            )
 
     def generate(self, chart: ChartRequest, options: GenerationOptions) -> dict:
         if chart.audio_path is None:
@@ -151,6 +208,12 @@ class AudioEightModel:
         if pcm is None:
             pcm, _ = decode_mono_pcm(chart.audio_path)
         mel = features(pcm)
+        return self.generate_features(mel, chart, options)
+
+    def generate_features(
+        self, mel, chart: ChartRequest, options: GenerationOptions
+    ) -> dict:
+        """Also used by the offline scorer with the frozen full-song feature cache."""
         placement, color, run = self._runtime
         seed = secrets.randbits(32) if options.seed == -1 else options.seed
         rng = np.random.default_rng(seed)
@@ -168,6 +231,7 @@ class AudioEightModel:
         grids = options.bar_subdivisions or (options.subdivision,) * chart.measures
         length = chart.beats * TICKS_PER_BEAT
         notes = ["0"] * length
+        positions, vectors, random_draws = [], [], []
         history = np.zeros((1, HISTORY), dtype=np.int64)
         times = np.full((1, HISTORY), -MAX_GAP, dtype=np.int64)
         for base in range(0, length, TICKS):
@@ -201,6 +265,10 @@ class AudioEightModel:
                 kat, big = draws[tick] < _sigmoid(attributes[0])
                 note = 1 + int(kat) + 2 * int(big)
                 notes[position] = str(note)
+                if self.release.palette:
+                    positions.append(position)
+                    vectors.append(contexts[0, tick])
+                    random_draws.append(draws[tick, 0])
                 history[0, :-1], times[0, :-1] = history[0, 1:], times[0, 1:]
                 history[0, -1], times[0, -1] = note, position
 
@@ -209,6 +277,24 @@ class AudioEightModel:
             raise AudioAnalysisError(
                 "所选拍段没有可用落点，请检查音频、BPM、偏移和总拍数。"
             )
+        if self.release.palette:
+            # Keep R1's size decisions independent of the new color policies.
+            palette, gru = self._colors
+            colored = recolor(
+                np.asarray(positions, dtype=np.int64),
+                np.stack(vectors),
+                np.asarray([int(notes[t]) for t in positions]),
+                cond,
+                color,
+                palette,
+                gru,
+                seed=seed,
+                first_draws=np.asarray(random_draws),
+                temperature=options.temperature,
+                style=options.style,
+            )
+            for t, note in zip(positions, colored):
+                notes[t] = str(note)
         bars = []
         for i in range(0, length, CELLS):
             raw = "".join(notes[i : i + CELLS])
@@ -221,6 +307,10 @@ class AudioEightModel:
             "tja": chart.render_tja(bars),
             "bars": bars,
             "model": run,
+            "model_version": self.release.id,
+            "model_name": self.release.name,
+            "color_style": options.style if self.release.palette else None,
+            "temperature": options.temperature if self.release.palette else None,
             "seed": seed,
             "beats": chart.beats,
             "hits": hits,

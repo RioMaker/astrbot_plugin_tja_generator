@@ -88,7 +88,8 @@ _SUPPORTED_NOTE_DIVISIONS = frozenset({4, 8, 12, 16, 24, 48})
 USAGE_TEXT = (
     "用法：\n"
     "· 引用语音/音频：/tja [定数/星级] [【16，24】] [鬼|里] [title=标题]（自动识别 BPM）\n"
-    "  例：/tja 8.0 【16，24】、/tja 9.5 里 tittle=练习曲\n"
+    "  Audio8 R2、R3 可加 偏体力、均衡 或 偏复合，以及 温度=0.75\n"
+    "  例：/tja 8.0 【16，24】、/tja 9.5 里 偏复合 温度=0.75\n"
     "· 无引用音频：/tja <BPM> [定数/星级] [【16，24】] [鬼|里] [title=标题]\n"
     "  例：/tja 180、/tja 180 8.0 【16，24】"
 )
@@ -110,6 +111,8 @@ class CommandSpec:
     course: str | None
     allowed_subdivisions: tuple[int, ...] | None = None
     custom_title: str | None = None
+    style: str | None = None
+    temperature: float | None = None
 
 
 @dataclass(frozen=True)
@@ -205,6 +208,14 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
     course: str | None = None
     allowed_subdivisions: tuple[int, ...] | None = None
     bare_numbers: list[float] = []
+    style = temperature = None
+    styles = {
+        "偏体力": "stamina",
+        "体力": "stamina",
+        "均衡": "balanced",
+        "偏复合": "complex",
+        "复合": "complex",
+    }
 
     for is_bracketed, token in tokens:
         if is_bracketed:
@@ -224,6 +235,21 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
             continue
 
         lower = token.lower()
+        if has_audio and token in styles:
+            if style is not None:
+                raise CommandUsageError("配色风格重复，请选择偏体力、均衡或偏复合。")
+            style = styles[token]
+            continue
+        if has_audio and (
+            match := re.fullmatch(r"(?:温度|temp|temperature)[=＝](.*)", lower)
+        ):
+            if temperature is not None:
+                raise CommandUsageError("配色温度重复。")
+            value = match.group(1)
+            if not _NUMBER_TOKEN.fullmatch(value) or not 0.1 <= float(value) <= 2:
+                raise CommandUsageError("配色温度应为 0.1～2.0，例如 温度=0.75。")
+            temperature = float(value)
+            continue
         if lower in _ONI_KEYWORDS:
             if course is not None:
                 raise CommandUsageError("难度参数重复，请选择「鬼」或「里」。")
@@ -298,6 +324,8 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
         course=course,
         allowed_subdivisions=allowed_subdivisions,
         custom_title=custom_title,
+        style=style,
+        temperature=temperature,
     )
 
 

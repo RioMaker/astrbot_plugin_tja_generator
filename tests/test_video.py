@@ -242,6 +242,10 @@ class PreviewTests(unittest.TestCase):
                 self.assertLessEqual(right, video.WIDTH - 20)
                 self.assertLess(bottom, 50)
         self.assertEqual(video._model_watermark("custom-run"), "custom-run")
+        self.assertEqual(
+            video._model_watermark("20261212-152124-audio8", "audio8-r3"),
+            "Audio8 R3  ·  20261212-152124",
+        )
 
     def test_hud_has_fixed_columns_and_moves_below_a_custom_title(self):
         from PIL import Image, ImageChops

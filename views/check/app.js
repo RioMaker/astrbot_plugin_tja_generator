@@ -54,12 +54,209 @@ let ready = false;
 let generated = null;
 let videoUrl = null;
 
+const byId = (id) => document.getElementById(id);
+const modelPage = byId("model-page");
+const modelTab = byId("open-models");
+const generatorTab = byId("open-generator");
+const confirmPanel = byId("confirm-switch");
+const styleNames = { stamina: "偏体力", balanced: "均衡", complex: "偏复合" };
+let catalog = null;
+let selected = null;
+let updatingModels = false;
+
+function activeVersion() {
+  return catalog?.versions.find((item) => item.id === catalog.active);
+}
+
+function updateAudioVisibility() {
+  const mode = form.elements.namedItem("input_mode");
+  if (!mode) return;
+  const audio = mode.value === "audio";
+  const version = activeVersion();
+  const showControls = audio && version?.style_controls;
+  form.querySelector('[data-setting="audio_files"]').hidden = !audio;
+  for (const field of form.querySelectorAll('[data-setting="model.pressure"], [data-setting="model.style"], .advanced-panel')) {
+    field.hidden = audio;
+  }
+  for (const field of form.querySelectorAll('[data-setting="model.audio_style"], [data-setting="sampling.audio_temperature"]')) {
+    field.hidden = !showControls;
+  }
+  const hint = byId("audio-version");
+  hint.hidden = !audio;
+  hint.textContent = version
+    ? "Audio8 " + version.name + "。" + (catalog.warning || (showControls
+      ? "固定种子可对比同一落点下的不同配色。"
+      : "原版使用固定配色规则。要调风格和温度，请到「模型版本」切换。"))
+    : "未获取到 Audio8 版本，请到「模型版本」刷新。";
+}
+
+function node(tag, value, cls) {
+  const element = document.createElement(tag);
+  element.textContent = value;
+  if (cls) element.className = cls;
+  return element;
+}
+
+function renderScores() {
+  const data = byId("score-split").value === "test" ? catalog?.test_benchmark : catalog?.benchmark;
+  const table = byId("score-table");
+  const sample = byId("score-sample");
+  const note = byId("score-note");
+  table.replaceChildren();
+  note.textContent = "";
+  if (!data?.versions) {
+    sample.textContent = "暂无可核对的评分。仍可手动切换版本。";
+    return;
+  }
+  const scores = catalog.versions.map((v) => data.versions[v.id]);
+  const reference = scores.find(Boolean);
+  const percent = (value) => (value * 100).toFixed(2) + "%";
+  sample.textContent = (data.split === "val" ? "验证集" : "测试集") + " · " + data.groups + " 组 · " +
+    data.windows + " 个八小节片段 · 固定 " + data.grid + " 分网格 · " +
+    styleNames[data.style] + " · 温度 " + data.temperature + " · 起始种子 " + data.seed;
+  const header = table.createTHead().insertRow();
+  header.append(node("th", "指标"));
+  for (const item of catalog.versions) {
+    const th = node("th", item.name, item.id === catalog.active ? "current" : "");
+    th.scope = "col";
+    header.append(th);
+  }
+  const body = table.createTBody();
+  const metrics = [
+    ["onset", "落点 F1 ↑"], ["color", "红蓝命中 ↑"], ["size", "大小命中 ↑"],
+    ["note_macro", "四类音符宏 F1 ↑"], ["triple", "三连全对 ↑"],
+    ["tv4", "四音分布距离 ↓", (v) => v.toFixed(4)],
+    ["switch_rate", "快速段换色率"], ["common", "重合打数", String], ["triples", "可比三连组数", String],
+    ["five_correct", "五连全对 / 可比", (n, s) => n + " / " + s.fives],
+    ["seven_correct", "七连全对 / 可比", (n, s) => n + " / " + s.sevens],
+    ["stamina", "偏体力换色率"], ["balanced", "均衡换色率"], ["complex", "偏复合换色率"],
+    ["ordered", "三档递增 / 可调", (n, s) => n + " / " + s.style_windows],
+  ];
+  for (const [key, label, format = percent] of metrics) {
+    const row = body.insertRow();
+    const th = node("th", label);
+    th.scope = "row";
+    row.append(th);
+    scores.forEach((score, index) => {
+      const value = score?.[key];
+      row.append(node("td", Number.isFinite(value) ? format(value, score) : "—",
+        catalog.versions[index].id === catalog.active ? "current" : ""));
+    });
+  }
+  note.textContent = (Number.isFinite(reference?.target_switch) ? "人工谱快速段换色率 " + percent(reference.target_switch) + "。" : "") +
+    "四音分布距离越小越接近人工谱。红蓝和大小只看重合落点，连段要求每个落点都重合。" +
+    "末四行只统计至少有 8 对可调相邻音的片段，按片段平均。原版忽略风格和温度。" +
+    "已知 BPM 和偏移，未评估自动判拍或玩家体验。横线表示不适用或缺少评分。";
+}
+
+function modelStatus(message, error = false) {
+  const status = byId("model-status");
+  status.textContent = message;
+  status.hidden = !message;
+  status.toggleAttribute("data-error", error);
+}
+
+function cancelSwitch() {
+  selected = null;
+  confirmPanel.hidden = true;
+}
+
+function showModels(data) {
+  catalog = data;
+  const active = activeVersion();
+  byId("active-release").textContent = "Audio8 " + active.name + (data.pinned ? " · 已固定" : "");
+  cancelSwitch();
+  const list = byId("release-list");
+  list.replaceChildren();
+  for (const item of data.versions) {
+    const current = item.id === active.id;
+    const card = node("article", "", current ? "release current" : "release");
+    const title = node("h3", item.name);
+    if (current) title.append(node("span", "使用中"));
+    card.append(title, node("p", item.description), node("small", item.date +
+      (data.default === item.id ? " · 默认版本" : "") + " · " + item.id));
+    const details = node("details", "");
+    details.append(node("summary", "训练批次与 SHA-256"), node("code", item.run));
+    const names = { placement: "落点", color: "音符", palette: "统计", gru: "GRU" };
+    for (const [key, hash] of Object.entries(item.hashes)) {
+      if (hash) details.append(node("code", names[key] + " " + hash));
+    }
+    const button = node("button", current ? (data.pinned ? "已固定" : "固定此版本") : "切换至此版本");
+    button.type = "button";
+    button.setAttribute("aria-label", button.textContent + " " + item.name);
+    button.disabled = current && data.pinned;
+    button.addEventListener("click", () => {
+      selected = item;
+      byId("switch-text").textContent = "将 Audio8 固定为 " + item.name +
+        "。系统会先校验模型并试运行，成功后保存选择，重启后继续使用。";
+      confirmPanel.hidden = false;
+      byId("apply-switch").focus();
+    });
+    card.append(details, button);
+    list.append(card);
+  }
+  modelStatus(data.warning, Boolean(data.warning));
+  if (!data.test_benchmark) byId("score-split").value = "val";
+  updateAudioVisibility();
+  renderScores();
+}
+
+async function syncModels(switchTo = null) {
+  if (updatingModels) return;
+  updatingModels = true;
+  generatorTab.disabled = true;
+  byId("refresh-models").disabled = true;
+  byId("release-list").inert = true;
+  confirmPanel.inert = true;
+  modelStatus(switchTo ? "正在校验权重并试运行…" : "正在读取版本…");
+  try {
+    const data = switchTo
+      ? await bridge.apiPost("models/switch", { version: switchTo.id, expected: catalog.active })
+      : await bridge.apiGet("models");
+    showModels(data);
+    if (switchTo) modelStatus("已固定 " + activeVersion().name + "，后续音频生成将使用此版本。");
+  } catch (error) {
+    cancelSwitch();
+    if (switchTo) {
+      try { showModels(await bridge.apiGet("models")); }
+      catch { byId("active-release").textContent = "Audio8 版本待刷新"; }
+    } else if (!catalog) {
+      byId("active-release").textContent = "Audio8 版本待刷新";
+    }
+    modelStatus((error.message || "无法读取模型状态。") + " 可刷新确认当前版本。", true);
+  } finally {
+    updatingModels = false;
+    generatorTab.disabled = false;
+    byId("refresh-models").disabled = false;
+    byId("release-list").inert = false;
+    confirmPanel.inert = false;
+  }
+}
+
+function openModels(open) {
+  if (updatingModels) return;
+  form.hidden = open;
+  modelPage.hidden = !open;
+  generatorTab.setAttribute("aria-pressed", String(!open));
+  modelTab.setAttribute("aria-pressed", String(open));
+  cancelSwitch();
+  if (open) syncModels();
+}
+
+byId("apply-switch").addEventListener("click", () => syncModels(selected));
+byId("cancel-switch").addEventListener("click", cancelSwitch);
+byId("refresh-models").addEventListener("click", () => syncModels());
+byId("score-split").addEventListener("change", renderScores);
+generatorTab.addEventListener("click", () => openModels(false));
+modelTab.addEventListener("click", () => openModels(true));
+
 function setStatus(message, error = false) {
   status.textContent = message;
   status.toggleAttribute("data-error", error);
 }
 
 function setBusy(busy) {
+  modelTab.disabled = busy;
   editor.disabled = busy || !ready;
   outputOptions.disabled = editor.disabled;
   generateButton.disabled = editor.disabled;
@@ -198,15 +395,9 @@ function renderSettings(data) {
   }
 
   const inputMode = form.elements.namedItem("input_mode");
-  const audioField = source.querySelector('[data-setting="audio_files"]');
-  const parameterFields = models.querySelectorAll(
-    '[data-setting="model.pressure"], [data-setting="model.style"], .advanced-panel'
-  );
-  const updateAudioVisibility = () => {
-    const audio = inputMode.value === "audio";
-    audioField.hidden = !audio;
-    for (const field of parameterFields) field.hidden = audio;
-  };
+  const style = models.querySelector('[data-setting="model.audio_style"]');
+  const temperature = models.querySelector('[data-setting="sampling.audio_temperature"]');
+  if (style && temperature) style.after(temperature);
   inputMode.addEventListener("change", updateAudioVisibility);
   updateAudioVisibility();
   document.getElementById("source-panel").hidden = false;
@@ -226,6 +417,8 @@ function readFields(fields, prefix = "") {
       values[key] = outputMp4.checked;
     } else {
       const input = form.elements.namedItem(path);
+      if ((path === "model.audio_style" || path === "sampling.audio_temperature")
+          && input.closest(".field").hidden) continue;
       if (meta.type === "file") values[key] = input.value ? [input.value] : [];
       else if (input.type === "number") values[key] = input.valueAsNumber;
       else if (input.type === "checkbox") values[key] = input.checked;
@@ -312,10 +505,13 @@ form.addEventListener("submit", async (event) => {
   if (generateButton.disabled) return;
   const settings = readFields(schema);
   await runAction(settings.render_video ? "正在生成谱面和 MP4…" : "正在生成谱面…", async () => {
-    generated = await bridge.apiPost("generate", { settings });
+    const payload = { settings };
+    if (settings.input_mode === "audio" && catalog) payload.expected_version = catalog.active;
+    generated = await bridge.apiPost("generate", payload);
     showPreview("生成的 TJA", generated.tja);
-    const modelName = generated.model.endsWith("-audio8") ? "Audio8" : "First8";
-    generationDetails.textContent = modelName + " · " + generated.beats + " 拍 · " + generated.hits + " 打 · 种子 " + generated.seed;
+    const modelName = generated.model.endsWith("-audio8") ? "Audio8 " + (generated.model_name || "") : "First8";
+    const colors = generated.color_style ? " · " + styleNames[generated.color_style] + " · 温度 " + generated.temperature : "";
+    generationDetails.textContent = modelName + colors + " · " + generated.beats + " 拍 · " + generated.hits + " 打 · 种子 " + generated.seed;
     generationDetails.title = "模型 " + generated.model;
     generationDetails.hidden = false;
     downloadGeneratedButton.hidden = false;
@@ -346,7 +542,7 @@ try {
   if (!bridge) throw new Error("请从 AstrBot 管理面板侧栏打开「TJA生成器」。");
   applyTheme(await bridge.ready());
   bridge.onContext(applyTheme);
-  await loadSettings();
+  await Promise.all([loadSettings(), syncModels()]);
 } catch (error) {
   setStatus(error.message || "连接 AstrBot 管理面板失败，请刷新页面。", true);
 }

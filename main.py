@@ -130,7 +130,7 @@ class TjaGenerator(Star):
         if migrate_generation_settings(config):
             config.save_config()
         self.data_dir = StarTools.get_data_dir(PLUGIN_NAME)
-        self.model = ChartGenerator()
+        self.model = ChartGenerator(self.data_dir)
         self.page_schema = visible_schema(config.schema)
         self.audio_extensions = config.schema[AUDIO_FILES_FIELD]["file_types"]
         self.file_extensions = {
@@ -138,6 +138,15 @@ class TjaGenerator(Star):
             for field in FILE_FIELDS
         }
         self.audio_upload_lock = asyncio.Lock()
+        context.register_web_api(
+            f"/{PLUGIN_NAME}/models", self.models, ["GET"], "查看 Audio8 版本与离线评分"
+        )
+        context.register_web_api(
+            f"/{PLUGIN_NAME}/models/switch",
+            self.switch_model,
+            ["POST"],
+            "切换并固定 Audio8 版本",
+        )
         context.register_web_api(
             f"/{PLUGIN_NAME}/settings",
             self.settings,
@@ -201,6 +210,32 @@ class TjaGenerator(Star):
             field: available_files(self.data_dir, field, self.file_extensions[field])
             for field in FILE_FIELDS
         }
+
+    async def models(self):
+        return json_response(
+            await asyncio.to_thread(self.model.catalog),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def switch_model(self):
+        payload = await request.json(default={})
+        if not isinstance(payload, Mapping):
+            return error_response("请提交 Audio8 版本和当前版本。")
+        try:
+            data = await asyncio.to_thread(
+                self.model.switch, payload.get("version"), payload.get("expected")
+            )
+        except ChartConfigError as exc:
+            return error_response(str(exc))
+        except InferenceBusyError as exc:
+            return error_response(str(exc), status_code=409)
+        except Exception:  # noqa: BLE001 - ONNX and filesystem errors stay in the server log.
+            logger.exception("Audio8 版本切换失败")
+            return error_response(
+                "模型自检或保存失败，保留当前版本。请检查 AstrBot 日志。",
+                status_code=503,
+            )
+        return json_response(data, headers={"Cache-Control": "no-store"})
 
     async def settings(self):
         try:
@@ -356,6 +391,8 @@ class TjaGenerator(Star):
             options = await asyncio.to_thread(
                 self._build_page_options, config, chart, parameters
             )
+            if chart.mode == "audio" and "expected_version" in payload:
+                options = replace(options, expected_version=payload["expected_version"])
             result = await asyncio.to_thread(self.model.generate, chart, options)
         except (ChartConfigError, AudioAnalysisError) as exc:
             return error_response(str(exc))
@@ -385,6 +422,7 @@ class TjaGenerator(Star):
                 render_chart = replace(
                     chart,
                     model_run=result["model"],
+                    model_version=result.get("model_version", ""),
                     show_title=bool(chart.title and chart.title != default_title),
                     difficulty_constant=options.source_constant,
                     pressure=options.pressure,
@@ -481,7 +519,10 @@ class TjaGenerator(Star):
             chart_cfg["title"] = chat_audio.title_hint
 
         model_cfg["pressure"] = analysis.bar_pressures[0]
-        model_cfg["style"] = analysis.style
+        if spec.style is not None:
+            model_cfg["audio_style"] = spec.style
+        if spec.temperature is not None:
+            sampling_cfg["audio_temperature"] = spec.temperature
         model_cfg["subdivision"] = "auto"
 
         request_config = {
@@ -516,7 +557,12 @@ class TjaGenerator(Star):
             bar_rhythm_roles=analysis.bar_rhythm_roles,
             allowed_subdivisions=spec.allowed_subdivisions,
         )
-        return chart, replace(options, audio_pcm=pcm)
+        return chart, replace(
+            options,
+            audio_pcm=pcm,
+            require_audio_controls=spec.style is not None
+            or spec.temperature is not None,
+        )
 
     async def _send_video(
         self, event: AstrMessageEvent, video_path: Path, video_bytes: bytes
@@ -548,7 +594,11 @@ class TjaGenerator(Star):
                 )
                 result = await asyncio.to_thread(self.model.generate, chart, options)
                 del options  # Release decoded audio before encoding the full video.
-                render_chart = replace(chart, model_run=result["model"])
+                render_chart = replace(
+                    chart,
+                    model_run=result["model"],
+                    model_version=result.get("model_version", ""),
+                )
                 video_bytes = await asyncio.to_thread(
                     render_mp4, render_chart, result["bars"]
                 )
@@ -586,6 +636,8 @@ class TjaGenerator(Star):
         routes = self.context.registered_web_apis
         handlers = (
             self.settings,
+            self.models,
+            self.switch_model,
             self.upload_audio,
             self.upload_don_sound,
             self.upload_ka_sound,
