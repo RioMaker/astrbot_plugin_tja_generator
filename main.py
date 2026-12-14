@@ -41,6 +41,7 @@ from .chart import (
     migrate_generation_settings,
 )
 from .chat_audio import (
+    USAGE_TEXT,
     ChatAudio,
     ChatAudioError,
     CommandSpec,
@@ -55,6 +56,7 @@ from .page_config import apply_page_settings, page_defaults, visible_schema
 from .video import VideoRenderError, render_mp4
 
 PLUGIN_NAME = "astrbot_plugin_tja_generator"
+HELP_IMAGE = Path(__file__).resolve().parent / "assets" / "tja-help.png"
 MAX_AUDIO_BYTES = 500 * 1024 * 1024
 MAX_SOUND_BYTES = 20 * 1024 * 1024
 CHAT_VIDEO_RETENTION_SECONDS = 600
@@ -658,12 +660,21 @@ class TjaGenerator(Star):
 
     @filter.command("tja", alias={"TJA"})
     async def cmd_tja(self, event: AstrMessageEvent):
-        """生成太鼓谱面视频：/tja <BPM> [星级/定数] [鬼|里]（可引用语音或音频文件）"""
+        """用 /tja help 查看帮助图。用 /tja <BPM> [星级/定数] [鬼|里] 或引用音频配谱。"""
         event.stop_event()
+        raw_args = extract_command_args(getattr(event, "message_str", "") or "")
+        if raw_args.casefold() == "help":
+            try:
+                data = await asyncio.to_thread(HELP_IMAGE.read_bytes)
+                await event.send(MessageChain([Comp.Image.fromBytes(data)]))
+            except Exception:  # noqa: BLE001
+                logger.exception("发送太鼓谱面帮助图失败，改用文字帮助")
+                yield event.plain_result(USAGE_TEXT)
+            return
+
         with TemporaryDirectory(prefix="tja-chat-") as work_dir:
             try:
                 chat_audio = await extract_chat_audio(event, Path(work_dir))
-                raw_args = extract_command_args(getattr(event, "message_str", "") or "")
                 spec = parse_tja_command(raw_args, has_audio=chat_audio is not None)
                 chart, options = await asyncio.to_thread(
                     self._build_chat_request, spec, chat_audio
