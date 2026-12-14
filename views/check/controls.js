@@ -2,6 +2,7 @@
 const groups = {
   audio: [
     ["audio_files", "参考音频", "上传或选择一首音乐，最多分析前 180 秒。"],
+    ["model.audio_timing", "音频节拍"],
   ],
   timing: [
     ["chart.bpm", "速度 BPM", "生成范围 120～240"],
@@ -19,6 +20,7 @@ const groups = {
     ["model.style", "配色倾向"],
     ["model.audio_style", "音频配色"],
     ["sampling.audio_temperature", "配色温度", "0.1～2.0"],
+    ["model.audio_big", "大饼风格"],
     ["chart.offset", "偏移 OFFSET（秒）", "首拍晚 0.41 秒，填 -0.41"],
     ["model.seed", "随机种子", "填 -1 每次随机，固定数值可复现"],
   ],
@@ -40,6 +42,8 @@ const segments = {
   "model.pressure": ["低", "中", "高"],
   "model.style": ["偏体力", "偏复合"],
   "model.audio_style": ["偏体力", "均衡", "偏复合"],
+  "model.audio_big": ["关闭", "克制", "自然", "强调"],
+  "model.audio_timing": ["手动固定", "自动跟拍"],
 };
 const steps = { "chart.bpm": 1, "chart.beats": 1, "chart.difficulty_constant": 0.1 };
 const limits = {

@@ -88,7 +88,8 @@ _SUPPORTED_NOTE_DIVISIONS = frozenset({4, 8, 12, 16, 24, 48})
 USAGE_TEXT = (
     "用法：\n"
     "· 引用语音/音频：/tja [定数/星级] [【16，24】] [鬼|里] [title=标题]（自动识别 BPM）\n"
-    "  Audio8 R2、R3 可加 偏体力、均衡 或 偏复合，以及 温度=0.75\n"
+    "  Audio8 R2～R4 可加 偏体力、均衡 或 偏复合，以及 温度=0.75\n"
+    "  R4 省略 BPM 时自动跟拍，可加 大饼=关闭、克制、自然 或 强调\n"
     "  例：/tja 8.0 【16，24】、/tja 9.5 里 偏复合 温度=0.75\n"
     "· 无引用音频：/tja <BPM> [定数/星级] [【16，24】] [鬼|里] [title=标题]\n"
     "  例：/tja 180、/tja 180 8.0 【16，24】"
@@ -113,6 +114,7 @@ class CommandSpec:
     custom_title: str | None = None
     style: str | None = None
     temperature: float | None = None
+    big_style: str | None = None
 
 
 @dataclass(frozen=True)
@@ -208,7 +210,7 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
     course: str | None = None
     allowed_subdivisions: tuple[int, ...] | None = None
     bare_numbers: list[float] = []
-    style = temperature = None
+    style = temperature = big_style = None
     styles = {
         "偏体力": "stamina",
         "体力": "stamina",
@@ -235,6 +237,18 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
             continue
 
         lower = token.lower()
+        if has_audio and (match := re.fullmatch(r"大饼[=＝](.*)", token)):
+            if big_style is not None:
+                raise CommandUsageError("大饼风格重复。")
+            big_style = {
+                "关闭": "off",
+                "克制": "restrained",
+                "自然": "natural",
+                "强调": "bold",
+            }.get(match.group(1))
+            if not big_style:
+                raise CommandUsageError("大饼风格请选择关闭、克制、自然或强调。")
+            continue
         if has_audio and token in styles:
             if style is not None:
                 raise CommandUsageError("配色风格重复，请选择偏体力、均衡或偏复合。")
@@ -326,6 +340,7 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
         custom_title=custom_title,
         style=style,
         temperature=temperature,
+        big_style=big_style,
     )
 
 

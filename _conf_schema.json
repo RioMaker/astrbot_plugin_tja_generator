@@ -34,7 +34,7 @@
     "description": "参考音频",
     "default": [],
     "file_types": ["ogg", "wav", "mp3", "flac", "m4a"],
-    "hint": "音频模式使用 Audio8 按音乐配谱，最多分析前 180 秒。生成页使用手填的 BPM 和 OFFSET，群聊引用音频时自动判拍。"
+    "hint": "最多分析前 180 秒。生成页可在 R4 选择自动跟拍。群聊引用音频时省略 BPM 可自动判拍。"
   },
   "don_sound": {
     "type": "file",
@@ -132,7 +132,23 @@
         "options": ["stamina", "balanced", "complex"],
         "labels": ["偏体力（少换色）", "均衡", "偏复合（多换色）"],
         "default": "balanced",
-        "hint": "Audio8 R2、R3 按连段控制换色倾向。没有连续三打时三档效果相同。"
+        "hint": "Audio8 R2～R4 按连段控制换色倾向。没有连续三打时三档效果相同。"
+      },
+      "audio_big": {
+        "type": "string",
+        "description": "大饼风格（Audio8 R4）",
+        "options": ["off", "restrained", "natural", "bold"],
+        "labels": ["关闭", "克制", "自然", "强调"],
+        "default": "natural",
+        "hint": "关闭时只生成小音符。其余三档按打距、重音和重复节奏挑选大饼，固定种子后只影响音符大小。"
+      },
+      "audio_timing": {
+        "type": "string",
+        "description": "生成页节拍（Audio8 R4）",
+        "options": ["manual", "auto"],
+        "labels": ["手动固定", "自动跟拍"],
+        "default": "manual",
+        "hint": "自动跟拍会估计首拍和各小节速度。QQ 引用音频省略 BPM 时自动跟拍，指定 BPM 时锁定速度。"
       },
       "subdivision": {
         "type": "string",
@@ -173,7 +189,7 @@
         "description": "音频配色温度",
         "default": 0.75,
         "slider": {"min": 0.1, "max": 2.0, "step": 0.05},
-        "hint": "Audio8 R2、R3 使用 0.1～2.0。越低越偏向高概率颜色，越高越随机。落点和大小音保持不变。"
+        "hint": "Audio8 R2～R4 使用 0.1～2.0。越低越偏向高概率颜色，越高越随机。落点和大小音保持不变。"
       },
       "temperature": {
         "type": "float",

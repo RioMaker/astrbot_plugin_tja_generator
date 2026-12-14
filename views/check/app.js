@@ -29,6 +29,7 @@ const modelTab = byId("open-models");
 const generatorTab = byId("open-generator");
 const confirmPanel = byId("confirm-switch");
 const styleNames = { stamina: "偏体力", balanced: "均衡", complex: "偏复合" };
+const bigNames = { off: "关闭", restrained: "克制", natural: "自然", bold: "强调" };
 let catalog = null;
 let selected = null;
 let updatingModels = false;
@@ -47,6 +48,17 @@ function updateAudioVisibility() {
   const audio = mode.value === "audio";
   const version = activeVersion();
   const showControls = audio && version?.style_controls;
+  const adaptive = audio && version?.adaptive;
+  const follow = adaptive && form.elements.namedItem("model.audio_timing")?.value === "auto";
+  for (const field of form.querySelectorAll('[data-setting="model.audio_big"], [data-setting="model.audio_timing"]')) {
+    field.hidden = !adaptive;
+  }
+  for (const field of form.querySelectorAll('[data-setting="chart.bpm"], [data-setting="chart.offset"]')) {
+    field.hidden = Boolean(follow);
+    const input = field.querySelector("input");
+    if (input) input.disabled = Boolean(follow);
+  }
+  byId("timing-fields").classList.toggle("following", Boolean(follow));
   byId("audio-fields").hidden = !audio;
   byId("audio-model").textContent = version ? "Audio8 " + version.name.split(" ")[0] : "Audio8";
   for (const field of form.querySelectorAll('[data-setting="model.pressure"], [data-setting="model.style"], .advanced-panel')) {
@@ -56,7 +68,9 @@ function updateAudioVisibility() {
     field.hidden = !showControls;
   }
   byId("audio-version").textContent = version
-    ? catalog.warning || (showControls
+    ? catalog.warning || (follow
+      ? "生成时自动定位首拍，按小节跟随变速。空白模板沿用手动参数。"
+      : showControls
       ? "请按音乐填写 BPM 和偏移。固定种子后，可比较不同配色。"
       : "原版采用固定配色。要调风格和温度，请切换模型版本。")
     : "未获取到 Audio8 版本，请到「模型版本」刷新。";
@@ -85,7 +99,8 @@ function renderScores() {
   const percent = (value) => (value * 100).toFixed(2) + "%";
   sample.textContent = (data.split === "val" ? "验证集" : "测试集") + " · " + data.groups + " 组 · " +
     data.windows + " 个八小节片段 · 固定 " + data.grid + " 分网格 · " +
-    styleNames[data.style] + " · 温度 " + data.temperature + " · 起始种子 " + data.seed;
+    styleNames[data.style] + " · 温度 " + data.temperature + " · 起始种子 " + data.seed +
+    (data.big_style ? " · R4 大饼" + bigNames[data.big_style] : "");
   const header = table.createTHead().insertRow();
   header.append(node("th", "指标"));
   for (const item of catalog.versions) {
@@ -96,6 +111,8 @@ function renderScores() {
   const body = table.createTBody();
   const metrics = [
     ["onset", "落点 F1 ↑"], ["color", "红蓝命中 ↑"], ["size", "大小命中 ↑"],
+    ["big_f1", "大饼 F1（重合落点）↑"], ["big_all_f1", "大饼 F1（全谱）↑"],
+    ["big_rate", "大饼占比"], ["big_near", "大饼紧邻快打"], ["big_repeat", "相邻小节同位大饼"],
     ["note_macro", "四类音符宏 F1 ↑"], ["triple", "三连全对 ↑"],
     ["tv4", "四音分布距离 ↓", (v) => v.toFixed(4)],
     ["switch_rate", "快速段换色率"], ["common", "重合打数", String], ["triples", "可比三连组数", String],
@@ -116,6 +133,9 @@ function renderScores() {
     });
   }
   note.textContent = (Number.isFinite(reference?.target_switch) ? "人工谱快速段换色率 " + percent(reference.target_switch) + "。" : "") +
+    (Number.isFinite(reference?.target_big_rate) ? "人工谱大饼占比 " + percent(reference.target_big_rate) +
+      "，紧邻快打 " + percent(reference.target_big_near) + "，相邻小节同位 " + percent(reference.target_big_repeat) +
+      "。后两项以片段内除首尾外的大饼为分母，快打指十六分或更快。" : "") +
     "四音分布距离越小越接近人工谱。红蓝和大小只看重合落点，连段要求每个落点都重合。" +
     "末四行只统计至少有 8 对可调相邻音的片段，按片段平均。原版忽略风格和温度。" +
     "已知 BPM 和偏移，未评估自动判拍或玩家体验。横线表示不适用或缺少评分。";
@@ -270,7 +290,8 @@ function currentSettings() {
 
 function updateSummary(values = currentSettings()) {
   const { bpm, beats } = values.chart;
-  byId("duration").textContent = bpm > 0 && Number.isInteger(beats) && beats > 0
+  byId("duration").textContent = values.model.audio_timing === "auto"
+    ? "生成时计算时长" : bpm > 0 && Number.isInteger(beats) && beats > 0
     ? Math.ceil(beats / 4) + " 小节  ·  " + Number((60 * beats / bpm).toFixed(2)) + " 秒"
     : "";
   const custom = values.don_sound.length || values.ka_sound.length;
@@ -350,8 +371,19 @@ function showVideo(base64) {
   downloadVideo.href = videoUrl;
 }
 
-function showPreview(title, tja) {
+const sizeBefore = byId("size-before");
+sizeBefore.addEventListener("change", () => {
+  for (const note of preview.querySelectorAll(".resized")) {
+    note.textContent = sizeBefore.checked ? note.dataset.before : note.dataset.after;
+  }
+});
+
+function showPreview(title, tja, changedHits = []) {
   previewKind.textContent = title;
+  const changed = new Set(changedHits);
+  byId("size-compare").hidden = !changed.size;
+  sizeBefore.checked = false;
+  let hit = 0;
   const content = document.createDocumentFragment();
   for (const line of tja.trimEnd().split("\n")) {
     const row = node("span", "", "line");
@@ -360,6 +392,22 @@ function showPreview(title, tja) {
       row.append(node("span", line.slice(0, colon + 1), "key"), line.slice(colon + 1));
     } else if (line.startsWith("#")) {
       row.append(node("span", line, "directive"));
+    } else if (changed.size && /^[0-4]+,$/.test(line)) {
+      // Hit indices survive lossless grid compaction and tempo directives.
+      let start = 0;
+      for (let i = 0; i < line.length - 1; i++) {
+        if (line[i] === "0") continue;
+        const resized = changed.has(hit);
+        hit++;
+        if (!resized) continue;
+        const note = node("mark", line[i], "resized");
+        note.dataset.after = line[i];
+        note.dataset.before = String(Number(line[i]) + (line[i] < "3" ? 2 : -2));
+        note.title = note.dataset.before + " → " + line[i];
+        row.append(line.slice(start, i), note);
+        start = i + 1;
+      }
+      row.append(line.slice(start));
     } else {
       row.textContent = line;
     }
@@ -419,7 +467,7 @@ function onEdit() {
 }
 
 form.addEventListener("input", (event) => {
-  if (event.target.type === "file") return;
+  if (event.target.type === "file" || event.target === sizeBefore) return;
   event.target.setCustomValidity("");
   onEdit();
 });
@@ -464,10 +512,17 @@ form.addEventListener("submit", async (event) => {
     const payload = { settings };
     if (settings.input_mode === "audio" && catalog) payload.expected_version = catalog.active;
     generated = await bridge.apiPost("generate", payload);
-    showPreview("已生成", generated.tja);
+    showPreview("已生成", generated.tja, generated.changed_hits);
     const modelName = generated.model.endsWith("-audio8") ? "Audio8 " + (generated.model_name || "") : "First8";
     const colors = generated.color_style ? " · " + styleNames[generated.color_style] + " · 温度 " + generated.temperature : "";
     generationDetails.textContent = modelName + colors + " · " + generated.beats + " 拍 · " + generated.hits + " 打 · 种子 " + generated.seed;
+    if (generated.big_style) {
+      const [lo, hi] = generated.bpm_range.map((v) => Number(v.toFixed(2)));
+      const tempo = generated.bpm_changes ? lo + "～" + hi + " BPM · 变速 " + generated.bpm_changes + " 次" : lo + " BPM";
+      generationDetails.textContent += " · " + tempo + " · OFFSET " + generated.offset +
+        " · " + generated.duration.toFixed(2) + " 秒 · 大饼（" + bigNames[generated.big_style] + "）" +
+        " " + generated.big_before + " → " + generated.big_after + "（调整 " + generated.big_changed + " 打）";
+    }
     generationDetails.title = "模型 " + generated.model;
     generationDetails.hidden = false;
     downloadGeneratedButton.hidden = false;

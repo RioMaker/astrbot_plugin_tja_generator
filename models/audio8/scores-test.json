@@ -17,6 +17,14 @@
         "gru": ""
       },
       "scores": {
+        "big_rate": 0.043566,
+        "big_near": 0.1003563,
+        "big_repeat": 0.206057,
+        "target_big_rate": 0.0400286,
+        "target_big_near": 0.0025461,
+        "target_big_repeat": 0.3500955,
+        "big_f1": 0.2125488,
+        "big_all_f1": 0.1984861,
         "hits": 42097,
         "common": 34087,
         "triples": 1068,
@@ -24,6 +32,44 @@
         "color": 0.6004929,
         "size": 0.9230498,
         "note_macro": 0.2876296,
+        "triple": 0.241573,
+        "five_correct": 3,
+        "fives": 88,
+        "seven_correct": 1,
+        "sevens": 21,
+        "switch_rate": 0.3653423,
+        "target_switch": 0.3590817,
+        "tv4": 0.1261411,
+        "style_windows": 377,
+        "ordered": 368,
+        "stamina": 0.208359,
+        "balanced": 0.3508629,
+        "complex": 0.4892462
+      }
+    },
+    "audio8-r4": {
+      "hashes": {
+        "placement": "ec1ee13a451f10c6ca306ae305db0a0c627b4a4a6ba67f3aa0e388282fc299b2",
+        "color": "56341e0ded3648cbd514cd7f474b2615a47308b410d288906bd0ceca0751712e",
+        "palette": "1cc4eea9f5b1ddc9995b1dda50fadc7fb6dce7123868009d79816c0f8b1f4ade",
+        "gru": ""
+      },
+      "scores": {
+        "big_rate": 0.0446113,
+        "big_near": 0.0,
+        "big_repeat": 0.328376,
+        "target_big_rate": 0.0400286,
+        "target_big_near": 0.0025461,
+        "target_big_repeat": 0.3500955,
+        "big_f1": 0.2786982,
+        "big_all_f1": 0.2608696,
+        "hits": 42097,
+        "common": 34087,
+        "triples": 1068,
+        "onset": 0.7983745,
+        "color": 0.6004929,
+        "size": 0.9284771,
+        "note_macro": 0.3052663,
         "triple": 0.241573,
         "five_correct": 3,
         "fives": 88,
@@ -47,6 +93,14 @@
         "gru": "bdcca39560ebcb95672f48ea652072e6d91707129baad74aa2ceeb9ea046c24b"
       },
       "scores": {
+        "big_rate": 0.043566,
+        "big_near": 0.1003563,
+        "big_repeat": 0.206057,
+        "target_big_rate": 0.0400286,
+        "target_big_near": 0.0025461,
+        "target_big_repeat": 0.3500955,
+        "big_f1": 0.2125488,
+        "big_all_f1": 0.1984861,
         "hits": 42097,
         "common": 34087,
         "triples": 1068,
@@ -77,6 +131,14 @@
         "gru": ""
       },
       "scores": {
+        "big_rate": 0.043566,
+        "big_near": 0.1003563,
+        "big_repeat": 0.206057,
+        "target_big_rate": 0.0400286,
+        "target_big_near": 0.0025461,
+        "target_big_repeat": 0.3500955,
+        "big_f1": 0.2125488,
+        "big_all_f1": 0.1984861,
         "hits": 42097,
         "common": 34087,
         "triples": 1068,
@@ -94,5 +156,6 @@
         "tv4": 0.1015383
       }
     }
-  }
+  },
+  "big_style": "natural"
 }

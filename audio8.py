@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import secrets
 from functools import cached_property
 
 import numpy as np
 
+from .accents import resize_notes
 from .audio_analysis import ANALYSIS_SAMPLE_RATE, AudioAnalysisError, decode_mono_pcm
 from .chart import BEATS_PER_MEASURE, ChartRequest, audio_difficulty_constant
 from .coloring import recolor
@@ -75,9 +77,12 @@ def features(pcm: np.ndarray) -> np.ndarray:
     return np.clip(values, -8, 8).astype(np.float16)
 
 
-def features_at_ticks(mel: np.ndarray, start: float, bpm: float) -> np.ndarray:
+def features_at_ticks(
+    mel: np.ndarray, start: float, bpm: float, *, times=None
+) -> np.ndarray:
     """Interpolate three 84-channel frames with one validity bit apiece."""
-    times = start + np.arange(TICKS) * (5.0 / bpm)
+    if times is None:
+        times = start + np.arange(TICKS) * (5.0 / bpm)
     idx = (times[:, None] + np.asarray(FRAME_OFFSETS)) * FPS
     valid = (idx >= 0) & (idx <= len(mel) - 1)
     lo = np.clip(np.floor(idx), 0, len(mel) - 2).astype(np.int64)
@@ -200,6 +205,17 @@ class AudioEightModel:
                 temperature=0.9,
                 style="balanced",
             )
+        if self.release.adaptive:
+            sizes = resize_notes(
+                np.array([0, 3, 24]),
+                np.array([3, 4, 2]),
+                np.array([0, 0.08, 0.7]),
+                np.ones(3),
+                np.zeros((3, 3)),
+                "natural",
+            )
+            if sizes.tolist() != [1, 2, 4]:
+                raise ValueError("Audio8 大饼自检失败")
 
     def generate(self, chart: ChartRequest, options: GenerationOptions) -> dict:
         if chart.audio_path is None:
@@ -232,25 +248,46 @@ class AudioEightModel:
         length = chart.beats * TICKS_PER_BEAT
         notes = ["0"] * length
         positions, vectors, random_draws = [], [], []
+        big_logits, onsets, hit_times = [], [], []
+        variable = chart.bar_bpms and any(b != chart.bpm for b in chart.bar_bpms)
         history = np.zeros((1, HISTORY), dtype=np.int64)
         times = np.full((1, HISTORY), -MAX_GAP, dtype=np.int64)
         for base in range(0, length, TICKS):
-            start = base * 5.0 / chart.bpm - chart.offset
-            frames = features_at_ticks(mel, start, chart.bpm)
             n = min(TICKS, length - base)
+            start = base * 5.0 / chart.bpm - chart.offset
+            times_at_ticks = None
+            local_cond = cond
+            if variable:
+                # Interpolate the same bar boundaries exported to TJA. Include
+                # the padding of the last inference window at its final tempo.
+                first = base // CELLS
+                edges = [chart.seconds_at(first + i) for i in range(BARS + 1)]
+                times_at_ticks = (
+                    np.interp(np.arange(TICKS) / CELLS, np.arange(BARS + 1), edges)
+                    - chart.offset
+                )
+                elapsed = chart.seconds_at((base + n) / CELLS) - edges[0]
+                local_cond = cond.copy()
+                local_cond[0, 0] = (n * 5 / elapsed - 180) / 60
+            frames = features_at_ticks(mel, start, chart.bpm, times=times_at_ticks)
             eligible = frames[0, :n, CENTER_VALID] > 0
             if times[0, -1] == base - 1:
                 eligible[0] = False
             draws = rng.random((TICKS, 2))
             if not eligible.any():
                 continue
-            logits, contexts = placement.run(None, {"frames": frames, "cond": cond})
+            logits, contexts = placement.run(
+                None, {"frames": frames, "cond": local_cond}
+            )
             probabilities = _sigmoid(logits[0, :n])
             bar = base // CELLS
             eligible &= _grid_mask(
                 probabilities * eligible, grids[bar : bar + BARS], options
             )
             hits = _select_hits(probabilities, eligible)
+            if self.release.adaptive and hits:
+                sampled = frames[0, hits].reshape(len(hits), 3, DIM + 1)
+                onsets.extend(sampled[:, :, MELS : MELS + 3].max(axis=1))
             for tick in hits:
                 position = base + tick
                 (attributes,) = color.run(
@@ -269,6 +306,9 @@ class AudioEightModel:
                     positions.append(position)
                     vectors.append(contexts[0, tick])
                     random_draws.append(draws[tick, 0])
+                if self.release.adaptive:
+                    big_logits.append(attributes[0, 1])
+                    hit_times.append(chart.seconds_at(position / CELLS))
                 history[0, :-1], times[0, :-1] = history[0, 1:], times[0, 1:]
                 history[0, -1], times[0, -1] = note, position
 
@@ -277,11 +317,13 @@ class AudioEightModel:
             raise AudioAnalysisError(
                 "所选拍段没有可用落点，请检查音频、BPM、偏移和总拍数。"
             )
+        diagnostics = {}
         if self.release.palette:
             # Keep R1's size decisions independent of the new color policies.
             palette, gru = self._colors
+            ticks = np.asarray(positions, dtype=np.int64)
             colored = recolor(
-                np.asarray(positions, dtype=np.int64),
+                ticks,
                 np.stack(vectors),
                 np.asarray([int(notes[t]) for t in positions]),
                 cond,
@@ -293,6 +335,29 @@ class AudioEightModel:
                 temperature=options.temperature,
                 style=options.style,
             )
+            if self.release.adaptive:
+                original = colored >= 3
+                colored = resize_notes(
+                    ticks,
+                    colored,
+                    np.asarray(hit_times),
+                    np.asarray(big_logits),
+                    np.asarray(onsets),
+                    options.big_style,
+                )
+                bpms = chart.bar_bpms or (chart.bpm,)
+                changed_hits = np.flatnonzero(original != (colored >= 3)).tolist()
+                diagnostics = {
+                    "big_style": options.big_style,
+                    "big_before": int(original.sum()),
+                    "big_after": int((colored >= 3).sum()),
+                    "big_changed": len(changed_hits),
+                    "changed_hits": changed_hits,
+                    "bpm_range": [min(bpms), max(bpms)],
+                    "bpm_changes": sum(a != b for a, b in itertools.pairwise(bpms)),
+                    "offset": chart.offset,
+                    "duration": chart.duration,
+                }
             for t, note in zip(positions, colored):
                 notes[t] = str(note)
         bars = []
@@ -315,4 +380,5 @@ class AudioEightModel:
             "beats": chart.beats,
             "hits": hits,
             "audio_name": chart.audio_name,
+            **diagnostics,
         }

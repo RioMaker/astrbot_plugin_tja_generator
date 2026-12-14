@@ -1,8 +1,10 @@
 import math
 import stat
 import unicodedata
+from bisect import bisect_right
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 BEATS_PER_MEASURE = 4
@@ -265,6 +267,34 @@ class ChartRequest:
     def last_measure_beats(self) -> int:
         return self.beats % BEATS_PER_MEASURE or BEATS_PER_MEASURE
 
+    @cached_property
+    def bar_starts(self) -> tuple[float, ...]:
+        """Chart seconds, excluding OFFSET. Include one full bar past the last start."""
+        if not self.bar_bpms:
+            return tuple(i * (240 / self.bpm) for i in range(self.measures + 1))
+        starts = [0.0]
+        for i in range(self.measures):
+            bpm = self.bar_bpms[min(i, len(self.bar_bpms) - 1)]
+            if not math.isfinite(bpm) or bpm <= 0:
+                raise ChartConfigError("小节速度应为正数。")
+            starts.append(starts[-1] + 240 / bpm)
+        return tuple(starts)
+
+    def seconds_at(self, position: float) -> float:
+        """Fractional 4/4 bar to seconds, extrapolating for model padding."""
+        starts = self.bar_starts
+        i = min(max(0, math.floor(position)), self.measures - 1)
+        return starts[i] + (position - i) * (starts[i + 1] - starts[i])
+
+    def position_at(self, seconds: float) -> float:
+        starts = self.bar_starts
+        i = min(max(0, bisect_right(starts, seconds) - 1), self.measures - 1)
+        return i + (seconds - starts[i]) / (starts[i + 1] - starts[i])
+
+    @property
+    def duration(self) -> float:
+        return self.seconds_at(self.beats / BEATS_PER_MEASURE)
+
     @classmethod
     def from_config(
         cls,
@@ -357,8 +387,14 @@ class ChartRequest:
             f"LEVEL:{self.level}",
             "",
         ]
-        measures = [f"{bar}," for bar in bars]
+        measures = []
         last_beats = self.last_measure_beats
-        if last_beats != BEATS_PER_MEASURE:
-            measures.insert(-1, f"#MEASURE {last_beats}/{BEATS_PER_MEASURE}")
+        tempo = self.bpm
+        for i, bar in enumerate(bars):
+            if self.bar_bpms and i < len(self.bar_bpms) and self.bar_bpms[i] != tempo:
+                tempo = self.bar_bpms[i]
+                measures.append(f"#BPMCHANGE {tempo}")
+            if i == len(bars) - 1 and last_beats != BEATS_PER_MEASURE:
+                measures.append(f"#MEASURE {last_beats}/{BEATS_PER_MEASURE}")
+            measures.append(f"{bar},")
         return "\n".join([*headers, "#START", *measures, "#END", ""])

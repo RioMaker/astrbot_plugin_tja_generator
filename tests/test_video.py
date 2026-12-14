@@ -281,7 +281,7 @@ class PreviewTests(unittest.TestCase):
         chart = replace(
             self.chart,
             beats=12,
-            bar_bpms=(180.5, 190.0, 190.0),
+            bar_bpms=(240.0, 190.0, 190.0),
             bar_pressures=("low", "high", "high"),
             difficulty_constant=8.5,
         )
@@ -308,7 +308,7 @@ class PreviewTests(unittest.TestCase):
                     self.assertEqual(actual, Image.blend(old, new, progress))
 
         # The next bar has identical values. It must not replay the transition.
-        with patch.object(video, "LEAD_IN", -2.05):
+        with patch.object(video, "LEAD_IN", -(1 + 240 / 190 + 0.05)):
             self.assertEqual(self._still(chart).crop(hud), new)
 
     @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")

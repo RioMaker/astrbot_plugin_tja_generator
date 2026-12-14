@@ -15,7 +15,7 @@ from test_first8 import ROOT, chart_module, first8
 
 releases = import_module(f"{ROOT.name}.releases")
 coloring = import_module(f"{ROOT.name}.coloring")
-R1, R2, R3 = "audio8-r1", "audio8-r2", "audio8-r3"
+R1, R2, R3, R4 = "audio8-r1", "audio8-r2", "audio8-r3", "audio8-r4"
 
 
 class RegistryTests(unittest.TestCase):
@@ -29,14 +29,14 @@ class RegistryTests(unittest.TestCase):
     def test_can_pin_default_and_restore_a_previous_version(self):
         self.assertEqual(self.generator.catalog()["active"], R2)
         self.assertFalse(self.generator.catalog()["pinned"])
-        for version in (R2, R3, R1, R2):
+        for version in (R2, R4, R3, R1, R2):
             active = self.generator.catalog()["active"]
             result = self.generator.switch(version, active)
             self.assertTrue(result["pinned"])
             self.assertEqual(result["active"], version)
             self.generator = generator.ChartGenerator(self.path)
             self.assertEqual(result, self.generator.catalog())
-        self.assertEqual(set(result["benchmark"]["versions"]), {R1, R2, R3})
+        self.assertEqual(set(result["benchmark"]["versions"]), {R1, R2, R3, R4})
         self.assertEqual(result["benchmark"]["temperature"], 0.75)
         self.assertEqual(result["test_benchmark"]["split"], "test")
         for report in (result["benchmark"], result["test_benchmark"]):
@@ -44,8 +44,13 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(
                 {v["common"] for v in scores.values()}, {scores[R1]["common"]}
             )
-            self.assertEqual({v["size"] for v in scores.values()}, {scores[R1]["size"]})
-            for release in (R2, R3):
+            self.assertEqual(
+                {scores[v]["size"] for v in (R2, R3)}, {scores[R1]["size"]}
+            )
+            self.assertEqual(scores[R4]["color"], scores[R2]["color"])
+            self.assertEqual(scores[R4]["big_near"], 0)
+            self.assertGreater(scores[R4]["big_f1"], scores[R2]["big_f1"])
+            for release in (R2, R3, R4):
                 s = scores[release]
                 self.assertLess(s["stamina"], s["balanced"])
                 self.assertLess(s["balanced"], s["complex"])
@@ -117,7 +122,7 @@ class RegistryTests(unittest.TestCase):
         with patch.object(releases, "SCORES", self.path / "report.json"):
             self.assertIsNone(releases.score_report())
             releases.SCORES.write_text(json.dumps(payload), "utf-8")
-            self.assertEqual(set(releases.score_report()["versions"]), {R1, R2})
+            self.assertEqual(set(releases.score_report()["versions"]), {R1, R2, R4})
             releases.SCORES.write_text("broken", "utf-8")
             self.assertEqual(self.generator.switch(R1, R2)["active"], R1)
 
@@ -142,7 +147,7 @@ class AudioColorTests(unittest.TestCase):
             audio_path=ROOT / "pulse.wav",
         )
 
-    def test_all_versions_preserve_positions_and_sizes_across_bar_boundary(self):
+    def test_r1_to_r3_preserve_positions_and_sizes_across_bar_boundary(self):
         service = generator.ChartGenerator()
         base = replace(
             first8.GenerationOptions.from_config(self.config, self.chart),

@@ -67,6 +67,11 @@ class ChartGenerator:
             if path is not None:
                 path.unlink(missing_ok=True)
 
+    @property
+    def audio_release(self):
+        """Snapshot before audio analysis. Check the same ID under the inference lock."""
+        return self._audio.release
+
     def catalog(self):
         return {
             "active": self._audio.release.id,

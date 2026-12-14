@@ -651,6 +651,81 @@ class TjaCommandIntegrationTests(unittest.TestCase):
             result = self.plugin.model.generate(chart, options)
             self.assertEqual((result["color_style"], result["temperature"]), expected)
 
+    def test_r4_chat_and_page_share_timing_and_allow_locking(self):
+        from test_r4 import SR, changing_rhythm
+
+        pcm, _ = changing_rhythm([150] * 16 + [200] * 16)
+        folder = self.data_dir / "files" / "audio_files"
+        folder.mkdir(parents=True)
+        path = folder / "swing.wav"
+        with wave.open(str(path), "wb") as stream:
+            stream.setparams((1, 2, SR, 0, "NONE", "not compressed"))
+            stream.writeframes(np.rint(pcm * 32767).astype("<i2").tobytes())
+        clip = chat_audio.ChatAudio(path, path.name, "swing", "file")
+        for bad, quoted in (
+            ("大饼=关闭 大饼=强调", True),
+            ("大饼=很多", True),
+            ("180 大饼=关闭", False),
+        ):
+            with self.assertRaises(chat_audio.CommandUsageError):
+                chat_audio.parse_tja_command(bad, has_audio=quoted)
+        spec = chat_audio.parse_tja_command("8.5 大饼=关闭", has_audio=True)
+        with self.assertRaisesRegex(chat_audio.ChartConfigError, "R4"):
+            self.plugin._build_chat_request(spec, clip)
+        self.plugin.model.switch("audio8-r4", "audio8-r2")
+        self.config["model"]["audio_big"] = "restrained"
+        auto, option = self.plugin._build_chat_request(spec, clip)
+        self.assertEqual(option.big_style, "off")
+        self.assertGreater(len(set(auto.bar_bpms)), 1)
+        self.assertEqual(self.plugin.model.generate(auto, option)["big_after"], 0)
+        manual, defaults = self.plugin._build_chat_request(
+            chat_audio.parse_tja_command("170 8.5", has_audio=True), clip
+        )
+        self.assertEqual(defaults.big_style, "restrained")
+        self.assertEqual(set(manual.bar_bpms), {170})
+
+        for grid, timing in (("auto", "auto"), ("16", "auto"), ("16", "manual")):
+            settings = {
+                "input_mode": "audio",
+                "chart": {"beats": 32, "bpm": 168, "offset": -0.5},
+                "audio_files": ["files/audio_files/swing.wav"],
+                "model": {
+                    "subdivision": grid,
+                    "audio_timing": timing,
+                    "audio_big": "bold",
+                },
+            }
+            payload = {
+                "settings": settings,
+                "expected_version": "audio8-r4",
+                "render_video": True,
+            }
+            with (
+                patch.object(
+                    self.main_mod.request,
+                    "json",
+                    AsyncMock(return_value=payload),
+                    create=True,
+                ),
+                patch.object(
+                    self.main_mod, "render_mp4", return_value=b"mp4"
+                ) as render,
+            ):
+                result = asyncio.run(self.plugin.generate())
+            clock = render.call_args.args[0]
+            self.assertEqual(result["big_style"], "bold")
+            self.assertEqual(result["offset"], clock.offset)
+            self.assertAlmostEqual(result["duration"], clock.duration)
+            if timing == "auto":
+                self.assertEqual(clock.bar_bpms, auto.bar_bpms)
+                self.assertIn("#BPMCHANGE", result["tja"])
+            else:
+                self.assertEqual((clock.bpm, clock.offset), (168, -0.5))
+                self.assertNotIn("#BPMCHANGE", result["tja"])
+        self.plugin.model.switch("audio8-r2", "audio8-r4")
+        with self.assertRaises(self.main_mod.InferenceBusyError):
+            self.plugin.model.generate(auto, option)
+
     def test_page_uses_audio8_with_manual_timing_and_both_grid_modes(self):
         folder = self.data_dir / "files" / "audio_files"
         folder.mkdir(parents=True)

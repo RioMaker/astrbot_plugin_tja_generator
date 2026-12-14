@@ -84,6 +84,8 @@ class PageDefaultTests(unittest.IsolatedAsyncioTestCase):
             {"chart": {"title": "恶意\n#END"}},
             {"model": {"source_constant": 2.5}},
             {"model": {"audio_style": "invalid"}},
+            {"model": {"audio_timing": "invalid"}},
+            {"model": {"audio_big": "invalid"}},
             {"sampling": {"audio_temperature": 5}},
             {"sampling": {"top_p": 0}},
             {"input_mode": "audio"},

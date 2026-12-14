@@ -402,27 +402,43 @@ class TjaGenerator(Star):
             },
         )
 
-    def _build_page_options(
+    def _prepare_page_request(
         self, config: Mapping, chart: ChartRequest, parameters: Mapping
-    ) -> GenerationOptions:
+    ) -> tuple[ChartRequest, GenerationOptions]:
         options = GenerationOptions.from_config(config, chart, parameters=parameters)
-        if (
-            not options.auto_sections
-            or chart.mode != "audio"
-            or chart.audio_path is None
-        ):
-            return options
+        if chart.mode != "audio" or chart.audio_path is None:
+            return chart, options
+        release = self.model.audio_release
+        options = replace(options, expected_version=release.id)
+        follow = (
+            release.adaptive and config.get("model", {}).get("audio_timing") == "auto"
+        )
+        if not options.auto_sections and not follow:
+            return chart, options
         pcm, truncated = decode_mono_pcm(chart.audio_path)
         analysis = analyze_pcm(
             pcm,
             ANALYSIS_SAMPLE_RATE,
-            bpm=chart.bpm,
+            bpm=None if follow else chart.bpm,
+            default_bpm=chart.bpm,
+            follow_tempo=follow,
             difficulty_constant=options.source_constant,
             fixed_beats=chart.beats,
-            fixed_offset=chart.offset,
+            fixed_offset=None if follow else chart.offset,
             truncated=truncated,
         )
-        return replace(
+        if follow:
+            chart = replace(
+                chart,
+                bpm=analysis.bpm,
+                offset=analysis.offset,
+                bar_bpms=analysis.bar_bpms,
+            )
+        if not options.auto_sections:
+            return chart, replace(
+                options, audio_pcm=pcm, bar_pressures=analysis.bar_pressures
+            )
+        return chart, replace(
             options,
             audio_pcm=pcm,
             bar_pressures=analysis.bar_pressures,
@@ -440,11 +456,15 @@ class TjaGenerator(Star):
             render_video = payload.get("render_video", chart.render_video)
             if not isinstance(render_video, bool):
                 raise ChartConfigError("请选择是否同时导出 MP4。")
-            options = await asyncio.to_thread(
-                self._build_page_options, config, chart, parameters
+            chart, options = await asyncio.to_thread(
+                self._prepare_page_request, config, chart, parameters
             )
-            if chart.mode == "audio" and "expected_version" in payload:
-                options = replace(options, expected_version=payload["expected_version"])
+            if (
+                chart.mode == "audio"
+                and payload.get("expected_version", options.expected_version)
+                != options.expected_version
+            ):
+                raise InferenceBusyError("Audio8 版本已变更，请刷新模型版本后再生成。")
             result = await asyncio.to_thread(self.model.generate, chart, options)
         except (ChartConfigError, AudioAnalysisError) as exc:
             return error_response(str(exc))
@@ -544,6 +564,13 @@ class TjaGenerator(Star):
             return chart, options
 
         # Detect the clock and section grids on the same audio that Audio8 will use.
+        release = self.model.audio_release
+        if spec.big_style is not None:
+            if not release.adaptive:
+                raise ChartConfigError(
+                    "大饼风格仅适用于 Audio8 R4。请先切换版本或去掉大饼参数。"
+                )
+            model_cfg["audio_big"] = spec.big_style
         raw_default_bpm = chart_cfg.get("bpm", 160.0)
         fallback_bpm = (
             float(raw_default_bpm)
@@ -560,6 +587,7 @@ class TjaGenerator(Star):
             pcm,
             ANALYSIS_SAMPLE_RATE,
             bpm=spec.bpm,
+            follow_tempo=release.adaptive,
             default_bpm=fallback_bpm,
             difficulty_constant=effective_const,
             truncated=truncated,
@@ -612,6 +640,7 @@ class TjaGenerator(Star):
         return chart, replace(
             options,
             audio_pcm=pcm,
+            expected_version=release.id,
             require_audio_controls=spec.style is not None
             or spec.temperature is not None,
         )

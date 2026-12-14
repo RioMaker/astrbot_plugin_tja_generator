@@ -75,7 +75,28 @@ def summarize(truth, pred):
     def f1(x, y):
         return ratio(2 * (x & y).sum(), x.sum() + y.sum())
 
+    def size_stats(grid):
+        inner = near = echo = 0
+        for row in grid:
+            hits = np.flatnonzero(row)
+            gaps = np.diff(hits)
+            pos = hits[1:-1]
+            big = row[pos] >= 3
+            inner += big.sum()
+            near += (big & (np.minimum(gaps[:-1], gaps[1:]) <= 3)).sum()
+            padded = np.pad(row >= 3, 48)
+            echo += (big & (padded[pos] | padded[pos + 96])).sum()
+        return {
+            "big_rate": ratio((grid >= 3).sum(), (grid > 0).sum()),
+            "big_near": ratio(near, inner),
+            "big_repeat": ratio(echo, inner),
+        }
+
     return {
+        **size_stats(pred),
+        **{"target_" + key: value for key, value in size_stats(truth).items()},
+        "big_f1": f1((truth >= 3) & both, (pred >= 3) & both),
+        "big_all_f1": f1(truth >= 3, pred >= 3),
         "hits": int(b.sum()),
         "common": int(both.sum()),
         "triples": len(runs[3]),
@@ -153,7 +174,7 @@ def score(root, split):
         "reference_hits": int((truth > 0).sum()),
         "versions": {},
     }
-    old = None
+    baseline = None
     for release in releases.RELEASES.values():
         model = audio.AudioEightModel(release)
         model.verify()
@@ -207,10 +228,14 @@ def score(root, split):
                 for r, v, g in zip(rows, archive, pred, strict=True)
             ):
                 raise ValueError("R1 failed exact replay")
-        if old is not None:
-            np.testing.assert_equal(old > 0, pred > 0)
-            np.testing.assert_equal(old >= 3, pred >= 3)
-        old = pred
+        if release == releases.STABLE:
+            baseline = pred
+        np.testing.assert_equal(baseline > 0, pred > 0)
+        if release.adaptive:
+            np.testing.assert_equal(baseline % 2, pred % 2)
+            report["big_style"] = options.big_style
+        else:
+            np.testing.assert_equal(baseline >= 3, pred >= 3)
         entry = {
             "hashes": release.describe()["hashes"],
             "scores": summarize(truth, pred),

@@ -24,6 +24,7 @@ class AudioRelease:
     palette: str = ""
     gru: str = ""
     extras: str = ""
+    adaptive: bool = False
 
     def load(self, root: Path):
         directory = root / self.directory
@@ -57,6 +58,7 @@ class AudioRelease:
             "description": self.description,
             "run": self.run,
             "style_controls": bool(self.palette),
+            "adaptive": self.adaptive,
             "hashes": {
                 "placement": self.placement,
                 "color": self.color,
@@ -98,7 +100,15 @@ EXPERIMENTAL = AudioRelease(
     **_COLORS,
     gru="bdcca39560ebcb95672f48ea652072e6d91707129baad74aa2ceeb9ea046c24b",
 )
-RELEASES = {r.id: r for r in (STABLE, EXPERIMENTAL, LEGACY)}
+ADAPTIVE = AudioRelease(
+    "audio8-r4",
+    "R4 · 重音与跟拍",
+    "2026-12-14",
+    "沿用 R2 配色，依据打距、重音和重复乐句调整大饼。支持按小节跟随速度变化。",
+    **_COLORS,
+    adaptive=True,
+)
+RELEASES = {r.id: r for r in (STABLE, ADAPTIVE, EXPERIMENTAL, LEGACY)}
 SCORES = MODEL_DIR / "audio8" / "scores.json"
 TEST_SCORES = MODEL_DIR / "audio8" / "scores-test.json"
 

@@ -12,6 +12,7 @@ from shutil import which
 import numpy as np
 
 from .chart import BEATS_PER_MEASURE
+from .tempo import percussion_flux, track_bars
 
 ANALYSIS_SAMPLE_RATE = 22050
 MAX_AUDIO_SECONDS = 180.0
@@ -143,7 +144,7 @@ def decode_mono_pcm(
 
 
 def _stft_features(
-    pcm: np.ndarray, sample_rate: int
+    pcm: np.ndarray, sample_rate: int, *, percussion: bool = False
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Compute frame RMS, onset flux, spectral centroid, high-freq ratio, and frame times."""
     if len(pcm) < _N_FFT:
@@ -176,6 +177,13 @@ def _stft_features(
         diff[:, mid_mask].mean(axis=1) if mid_mask.any() else np.zeros(frame_count)
     )
     raw_flux = 1.4 * low_flux + 1.0 * mid_flux
+    if percussion and frame_count > 1:
+        attacks = percussion_flux(spectrum, sample_rate)
+        if attacks.max() > 0.05:
+            # Keep some broadband evidence for tracks without a prominent kick.
+            raw_flux = attacks + 0.1 * np.clip(
+                raw_flux / max(0.05, float(np.percentile(raw_flux, 98))), 0, 2
+            )
 
     # Adaptive local-mean subtraction emphasizes percussive/rhythmic onsets.
     fps = sample_rate / _HOP
@@ -524,9 +532,10 @@ def _analyze_sections_and_rhythms(
     beats: int,
     bpm: float,
     difficulty_constant: float | None,
+    bar_bpms: tuple[float, ...] | None = None,
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[int, ...], tuple[str, ...]]:
     measures = (beats + BEATS_PER_MEASURE - 1) // BEATS_PER_MEASURE
-    beat_sec = 60.0 / bpm
+    rates = np.asarray(bar_bpms or (bpm,) * measures)
     peak_rms = float(rms.max(initial=0.0))
     if peak_rms < 1e-5:
         return (
@@ -566,8 +575,10 @@ def _analyze_sections_and_rhythms(
     silent = np.zeros(measures, dtype=bool)
 
     silence_floor = max(0.004, peak_rms * 0.05)
+    end_t = t0
     for bar in range(measures):
-        start_t = t0 + bar * BEATS_PER_MEASURE * beat_sec
+        beat_sec = 60.0 / rates[bar]
+        start_t = end_t if bar_bpms else t0 + bar * BEATS_PER_MEASURE * beat_sec
         bar_beats = min(BEATS_PER_MEASURE, beats - bar * BEATS_PER_MEASURE)
         end_t = start_t + bar_beats * beat_sec
         lo = max(0, math.floor(start_t * fps))
@@ -586,7 +597,9 @@ def _analyze_sections_and_rhythms(
             gaps = np.diff(seg_peaks)
             # Faster than a straight 16th note (0.25 beat) indicates 24th/48th bursts.
             bar_rapid[bar] = float((gaps < 0.21 * beat_sec).mean())
-        bar_offbeat[bar] = _offbeat_ratio_slice(seg_peaks, t0, bpm)
+        bar_offbeat[bar] = _offbeat_ratio_slice(
+            seg_peaks, start_t if bar_bpms else t0, rates[bar]
+        )
         seg_cent = centroid[lo:hi]
         bar_centroid_cv[bar] = (
             float(seg_cent.std()) / (float(seg_cent.mean()) + 1.0)
@@ -624,7 +637,7 @@ def _analyze_sections_and_rhythms(
     p90_flux = float(np.percentile(bar_flux[active_bars], 90))
     norm_rms = np.clip(bar_rms / max(p90_rms, 1e-6), 0.0, 1.3)
     norm_flux = np.clip(bar_flux / max(p90_flux, 1e-6), 0.0, 1.3)
-    eighth_rate = max(2.0, bpm / 30.0)
+    eighth_rate = np.maximum(2.0, rates / 30.0)
     onset_factor = np.clip(bar_peak_rate / eighth_rate, 0.0, 1.4)
 
     activity = 0.45 * norm_rms + 0.30 * norm_flux + 0.25 * onset_factor
@@ -657,7 +670,8 @@ def _analyze_sections_and_rhythms(
     mean_hf = (
         float(hf_ratio[active_frame_mask].mean()) if active_frame_mask.any() else 0.0
     )
-    mean_rate_per_beat = float(bar_peak_rate[active_bars].mean()) / max(1.0, bpm / 60.0)
+    rates_per_beat = bar_peak_rate / np.maximum(1.0, rates / 60.0)
+    mean_rate_per_beat = float(rates_per_beat[active_bars].mean())
     global_intensity = 0.55 * min(1.3, mean_rate_per_beat / 1.4) + 0.45 * min(
         1.3, mean_hf / 0.22
     )
@@ -695,9 +709,7 @@ def _analyze_sections_and_rhythms(
         sec_hf = float(bar_hf[start:end].mean())
         sec_cv = float(bar_centroid_cv[start:end].mean())
         sec_offbeat = float(bar_offbeat[start:end].mean())
-        sec_onset_per_beat = float(bar_peak_rate[start:end].mean()) / max(
-            1.0, bpm / 60.0
-        )
+        sec_onset_per_beat = float(rates_per_beat[start:end].mean())
 
         if sec_silent:
             sec_pressure = "low"
@@ -811,6 +823,7 @@ def analyze_pcm(
     fixed_beats: int | None = None,
     fixed_offset: float | None = None,
     truncated: bool = False,
+    follow_tempo: bool = False,
 ) -> AudioAnalysis:
     if sample_rate <= 0 or len(pcm) < max(1, int(sample_rate * 0.1)):
         raise AudioAnalysisError("音频过短或为空，无法生成谱面。")
@@ -818,7 +831,10 @@ def analyze_pcm(
         raise AudioAnalysisError("音频包含无效采样，请更换音频。")
 
     duration = len(pcm) / sample_rate
-    rms, onset_env, centroid, hf_ratio, times = _stft_features(pcm, sample_rate)
+    follow_tempo = follow_tempo and fixed_offset is None
+    rms, onset_env, centroid, hf_ratio, times = _stft_features(
+        pcm, sample_rate, percussion=follow_tempo
+    )
     fps = sample_rate / _HOP
 
     if bpm is None:
@@ -838,6 +854,24 @@ def analyze_pcm(
         offset = est_offset
         t0 = est_t0
     beats = fixed_beats if fixed_beats is not None else est_beats
+    bar_bpms = None
+    if follow_tempo and bpm is None:
+        active = np.flatnonzero(rms >= max(0.004, rms.max() * 0.06))
+        if len(active):
+            tracked = track_bars(
+                onset_env,
+                fps,
+                (_N_FFT + _HOP) / (2 * sample_rate),
+                float(times[active[0]]),
+                float(times[active[-1]]) + _N_FFT / sample_rate,
+                resolved_bpm,
+                est_t0,
+                max_beats,
+                fixed_beats,
+            )
+            if tracked is not None:
+                offset, beats, bar_bpms = tracked
+                t0, resolved_bpm = -offset, bar_bpms[0]
 
     bar_pressures, bar_styles, bar_subdivisions, bar_roles = (
         _analyze_sections_and_rhythms(
@@ -850,6 +884,7 @@ def analyze_pcm(
             beats,
             resolved_bpm,
             difficulty_constant,
+            bar_bpms,
         )
     )
     dominant_style = Counter(bar_styles).most_common(1)[0][0]
@@ -864,7 +899,7 @@ def analyze_pcm(
         bar_styles=bar_styles,
         bar_subdivisions=bar_subdivisions,
         bar_rhythm_roles=bar_roles,
-        bar_bpms=(resolved_bpm,) * len(bar_pressures),
+        bar_bpms=bar_bpms or (resolved_bpm,) * len(bar_pressures),
         style=dominant_style,
         subdivision=dominant_subdiv,
         truncated=truncated,
@@ -882,6 +917,7 @@ def analyze_audio(
     fixed_beats: int | None = None,
     fixed_offset: float | None = None,
     encoder: str | None = None,
+    follow_tempo: bool = False,
 ) -> AudioAnalysis:
     pcm, truncated = decode_mono_pcm(
         audio_path,
@@ -899,4 +935,5 @@ def analyze_audio(
         fixed_beats=fixed_beats,
         fixed_offset=fixed_offset,
         truncated=truncated,
+        follow_tempo=follow_tempo,
     )

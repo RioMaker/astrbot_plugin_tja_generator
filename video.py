@@ -342,7 +342,6 @@ def _write_frames(
     hit_ring_rgb, hit_ring_mask = _hit_circle_sprite()
     ring_half = hit_ring_rgb.width // 2
 
-    bar_length = 240 / chart.bpm
     notes = _notes_in_bars(bars, chart.last_measure_beats)
     positions = [position for position, _ in notes]
     bar_lines = [*range(len(bars)), chart.beats / BEATS_PER_MEASURE]
@@ -378,11 +377,12 @@ def _write_frames(
         )
 
     for frame in range(frame_count):
-        chart_position = (frame / render_fps - LEAD_IN) / bar_length
+        seconds = frame / render_fps - LEAD_IN
+        chart_position = chart.position_at(seconds)
         bar_idx = min(max(0, floor(chart_position)), measure_count - 1)
         state = states[bar_idx]
         bg_rgb = background(*state)
-        elapsed = (chart_position - bar_idx) * bar_length
+        elapsed = seconds - chart.bar_starts[bar_idx]
         if bar_idx and elapsed < HUD_FADE_SECONDS and state != states[bar_idx - 1]:
             previous = background(*states[bar_idx - 1])
             image = Image.blend(previous, bg_rgb, elapsed / HUD_FADE_SECONDS)
@@ -517,11 +517,10 @@ def _write_hit_track(
         ),
     }
 
-    bar_length = 240 / chart.bpm
     track = np.zeros(round(duration * SAMPLE_RATE), dtype=np.float32)
     for position, note in _notes_in_bars(bars, chart.last_measure_beats):
         sound = samples["don" if note in "13" else "ka"]
-        start = round((LEAD_IN + position * bar_length) * SAMPLE_RATE)
+        start = round((LEAD_IN + chart.seconds_at(position)) * SAMPLE_RATE)
         if start >= len(track):
             continue
         stop = min(start + len(sound), len(track))
@@ -710,7 +709,7 @@ def render_mp4(
     if not _render_lock.acquire(blocking=False):
         raise VideoRenderError("服务器正在生成另一份视频，请稍后重试。")
     try:
-        frame_count = ceil((LEAD_IN + chart.beats * 60 / chart.bpm + TAIL) * fps)
+        frame_count = ceil((LEAD_IN + chart.duration + TAIL) * fps)
         duration = frame_count / fps
         with TemporaryDirectory(prefix="tja-preview-") as directory:
             output = Path(directory) / "preview.mp4"

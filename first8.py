@@ -332,6 +332,7 @@ class GenerationOptions:
     audio_pcm: np.ndarray | None = field(default=None, repr=False, compare=False)
     expected_version: str | None = None
     require_audio_controls: bool = False
+    big_style: str = "natural"
 
     @classmethod
     def from_config(
@@ -360,6 +361,11 @@ class GenerationOptions:
             raise ChartConfigError("请重新保存「模型参数」。")
         pressure = model.get("pressure", "mid")
         audio = chart.mode == "audio"
+        big_style = model.get("audio_big", "natural") if audio else "natural"
+        if big_style not in ("off", "restrained", "natural", "bold"):
+            raise ChartConfigError("大饼风格请选择关闭、克制、自然或强调。")
+        if audio and model.get("audio_timing", "manual") not in ("auto", "manual"):
+            raise ChartConfigError("音频节拍请选择自动跟拍或手动固定。")
         style = (
             model.get("audio_style", "balanced")
             if audio
@@ -455,6 +461,7 @@ class GenerationOptions:
             subdivision=subdivision_int,
             source_constant=constant or None,
             seed=_integer(model.get("seed", -1), "随机种子", -1, 2**32 - 1),
+            big_style=big_style,
             temperature=temperature,
             top_k=_integer(
                 sampling.get("top_k", cls.top_k), "候选数上限（Top-k）", 0, TOKEN_COUNT
