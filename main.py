@@ -642,6 +642,15 @@ class TjaGenerator(Star):
             if notice is not None:
                 await asyncio.wrap_future(notice)
 
+    async def _send_help_image(self, event: AstrMessageEvent) -> bool:
+        try:
+            data = await asyncio.to_thread(HELP_IMAGE.read_bytes)
+            await event.send(MessageChain([Comp.Image.fromBytes(data)]))
+            return True
+        except Exception:  # noqa: BLE001
+            logger.exception("发送太鼓谱面帮助图失败，改用文字帮助")
+            return False
+
     async def _send_video(
         self, event: AstrMessageEvent, video_path: Path, video_bytes: bytes
     ) -> None:
@@ -660,21 +669,22 @@ class TjaGenerator(Star):
 
     @filter.command("tja", alias={"TJA"})
     async def cmd_tja(self, event: AstrMessageEvent):
-        """用 /tja help 查看帮助图。用 /tja <BPM> [星级/定数] [鬼|里] 或引用音频配谱。"""
+        """直接发 /tja 查看帮助图，引用音频发 /tja 自动配谱。用 /tja <BPM> 生成节奏，/tja help 随时查看帮助。"""
         event.stop_event()
         raw_args = extract_command_args(getattr(event, "message_str", "") or "")
         if raw_args.casefold() == "help":
-            try:
-                data = await asyncio.to_thread(HELP_IMAGE.read_bytes)
-                await event.send(MessageChain([Comp.Image.fromBytes(data)]))
-            except Exception:  # noqa: BLE001
-                logger.exception("发送太鼓谱面帮助图失败，改用文字帮助")
+            if not await self._send_help_image(event):
                 yield event.plain_result(USAGE_TEXT)
             return
 
         with TemporaryDirectory(prefix="tja-chat-") as work_dir:
             try:
                 chat_audio = await extract_chat_audio(event, Path(work_dir))
+                if not raw_args and chat_audio is None:
+                    if not await self._send_help_image(event):
+                        yield event.plain_result(USAGE_TEXT)
+                    return
+
                 spec = parse_tja_command(raw_args, has_audio=chat_audio is not None)
                 chart, options = await asyncio.to_thread(
                     self._build_chat_request, spec, chat_audio

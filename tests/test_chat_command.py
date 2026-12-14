@@ -726,9 +726,20 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         self.assertIsInstance(video.chain[0], _Video)
         return video.chain[0]
 
-    def test_cmd_tja_help_sends_only_bundled_image_and_skips_audio(self):
+    def _assert_help_image(self, event):
         expected = (ROOT / "assets" / "tja-help.png").read_bytes()
         self.assertTrue(expected.startswith(b"\x89PNG\r\n\x1a\n"))
+        with patch.object(self.plugin.model, "generate") as generate:
+            self.assertEqual(self._run_command(event), [])
+            generate.assert_not_called()
+        self.assertTrue(event.stopped)
+        self.assertEqual(len(event.sent), 1)
+        self.assertEqual(len(event.sent[0].chain), 1)
+        image = event.sent[0].chain[0]
+        self.assertIsInstance(image, Image)
+        self.assertEqual(image.data, expected)
+
+    def test_cmd_tja_help_sends_only_bundled_image_and_skips_audio(self):
         for event in (
             _FakeEvent("/tja help"),
             _FakeEvent(
@@ -740,28 +751,43 @@ class TjaCommandIntegrationTests(unittest.TestCase):
             with (
                 self.subTest(command=event.message_str),
                 patch.object(self.main_mod, "extract_chat_audio") as extract,
-                patch.object(self.plugin.model, "generate") as generate,
             ):
-                self.assertEqual(self._run_command(event), [])
-                self.assertTrue(event.stopped)
+                self._assert_help_image(event)
                 extract.assert_not_called()
-                generate.assert_not_called()
-                self.assertEqual(len(event.sent), 1)
-                self.assertEqual(len(event.sent[0].chain), 1)
-                image = event.sent[0].chain[0]
-                self.assertIsInstance(image, Image)
-                self.assertEqual(image.data, expected)
+
+    def test_cmd_tja_without_args_or_audio_sends_help_image(self):
+        self._assert_help_image(_FakeEvent("/tja"))
+        self._assert_help_image(
+            _FakeEvent("/TJA   ", group_id="", chain=[_Reply(chain=[_Plain("你好")])])
+        )
+
+    def test_cmd_tja_without_args_with_quoted_audio_auto_generates(self):
+        wav = _write_test_wav(self.data_dir / "beat.wav", duration=10, bpm=180)
+        event = _FakeEvent(
+            "/tja", chain=[_Reply(chain=[_Record(file="beat.wav", converted=wav)])]
+        )
+        with patch.object(self.main_mod, "render_mp4", return_value=b"mp4") as render:
+            self.assertEqual(self._run_command(event), [])
+        self._assert_notice_and_video(event)
+        chart = render.call_args.args[0]
+        self.assertEqual(chart.mode, "audio")
+        self.assertAlmostEqual(chart.bpm, 180, delta=3)
 
     def test_cmd_tja_help_falls_back_to_text_if_image_send_fails(self):
-        event = _FakeEvent(
-            "/tja help", send_side_effect=lambda _: RuntimeError("image send failed")
-        )
-        replies = self._run_command(event)
-        self.assertEqual(event.sent, [])
-        self.assertEqual([r.chain[0].text for r in replies], [chat_audio.USAGE_TEXT])
+        for command in ("/tja", "/tja help"):
+            with self.subTest(command=command):
+                event = _FakeEvent(
+                    command,
+                    send_side_effect=lambda _: RuntimeError("image send failed"),
+                )
+                replies = self._run_command(event)
+                self.assertEqual(event.sent, [])
+                self.assertEqual(
+                    [r.chain[0].text for r in replies], [chat_audio.USAGE_TEXT]
+                )
 
     def test_cmd_tja_invalid_or_busy_sends_only_error(self):
-        invalid = _FakeEvent("/tja")
+        invalid = _FakeEvent("/tja 里")
         errors = self._run_command(invalid)
         self.assertEqual(invalid.sent, [])
         self.assertEqual([e.chain[0].text for e in errors], [chat_audio.USAGE_TEXT])
