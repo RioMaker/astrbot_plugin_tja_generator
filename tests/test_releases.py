@@ -131,6 +131,64 @@ class RegistryTests(unittest.TestCase):
             releases.SCORES.write_text("broken", "utf-8")
             self.assertEqual(self.generator.switch(R1, R2)["active"], R1)
 
+    def test_timing_is_scored_separately_per_split(self):
+        catalog = self.generator.catalog()
+        for key, groups, fixed, follow in (
+            ("benchmark", 78, (997, 2571), (1990, 2552)),
+            ("test_benchmark", 87, (1084, 2837), (2227, 2822)),
+        ):
+            with self.subTest(key=key):
+                timing = catalog[key]["timing"]
+                self.assertEqual(timing["groups"], groups)
+                self.assertNotEqual(timing["groups"], catalog[key]["groups"])
+                self.assertEqual(timing["beats"], 32)
+                self.assertEqual(timing["tolerance_ms"], 50)
+                for clock, (matched, predicted) in (
+                    ("fixed", fixed),
+                    ("follow", follow),
+                ):
+                    self.assertEqual(set(timing[clock]), {"original", "ramp", "step"})
+                    self.assertAlmostEqual(
+                        timing[clock]["ramp"], 2 * matched / (32 * groups + predicted)
+                    )
+
+    def test_bad_timing_does_not_hide_other_scores_or_prevent_switching(self):
+        payload = json.loads(releases.TIMING_SCORES.read_bytes())
+        path = self.path / "timing.json"
+        with patch.object(releases, "TIMING_SCORES", path):
+            self.assertIsNone(releases.score_report()["timing"])
+            for invalid in (
+                {"split": "test"},
+                {"algorithm_sha256": "stale"},
+                {"groups": 0},
+                {"beats": 8},
+                {"tolerance_ms": 100},
+                {"follow": {}},
+                {"fixed": {"original": {"matched": 9000, "predicted": 10}}},
+                {"fixed": {"original": {"matched": True, "predicted": 10}}},
+            ):
+                with self.subTest(invalid=invalid):
+                    path.write_text(json.dumps(payload | invalid), "utf-8")
+                    report = releases.score_report()
+                    self.assertIsNone(report["timing"])
+                    self.assertIn(R3, report["versions"])
+            path.write_text("broken", "utf-8")
+            result = self.generator.switch(R4_GRU, R2)
+            self.assertEqual(result["active"], R4_GRU)
+            self.assertIsNone(result["benchmark"]["timing"])
+            self.assertIsNotNone(result["test_benchmark"]["timing"])
+
+    def test_gear_hints_match_published_test_scores(self):
+        report = releases.score_report(test=True)
+        hints = SCHEMA["model"]["items"]
+        for version in (R1, R2, R3, R4, R4_GRU):
+            scores = report["versions"][version]
+            self.assertIn(f"{scores['color']:.2%}", hints["audio_style"]["hint"])
+            self.assertIn(f"{scores['big_f1']:.2%}", hints["audio_big"]["hint"])
+        for clock in ("fixed", "follow"):
+            ramp = report["timing"][clock]["ramp"]
+            self.assertIn(f"{ramp:.2%}", hints["audio_timing"]["hint"])
+
 
 class AudioColorTests(unittest.TestCase):
     @classmethod

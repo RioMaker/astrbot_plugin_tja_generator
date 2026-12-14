@@ -31,6 +31,38 @@
       </div>
     </header>
     <section id="model-page" class="panel-stack" aria-label="模型版本" hidden>
+      <section class="panel benchmark" aria-labelledby="benchmark-heading">
+        <div class="model-heading">
+          <h2 id="benchmark-heading"><svg aria-hidden="true"><use href="#wave"/></svg>Audio8 模型对比</h2>
+          <label class="split-label">评分数据
+            <select id="score-split">
+              <option value="test">独立测试集</option>
+              <option value="val">验证集</option>
+            </select>
+          </label>
+        </div>
+        <div id="comparison" hidden>
+          <div class="compare-controls">
+            <label class="series-a">基准<select id="compare-base"></select></label>
+            <button type="button" id="compare-swap" aria-label="交换基准和对比版本" title="交换基准和对比版本">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h18l-4-4M21 16H3l4 4"/></svg>
+            </button>
+            <label class="series-b">对比<select id="compare-target"></select></label>
+            <p id="compare-note"></p>
+          </div>
+          <div id="score-chart" aria-live="polite" aria-atomic="true"></div>
+          <p class="chart-caption">各项以百分比显示，越高越好。差值按图中数字相减（对比 − 基准），单位为百分点。大饼只看重合落点。</p>
+        </div>
+        <p id="comparison-empty" class="explain" hidden></p>
+        <details id="score-details" hidden>
+          <summary>全部版本的评分明细</summary>
+          <p id="score-sample" class="explain"></p>
+          <div class="score-scroll" tabindex="0" role="region" aria-label="各版本指标对比">
+            <table id="score-table" aria-label="Audio8 离线评分"></table>
+          </div>
+          <p id="score-note" class="explain"></p>
+        </details>
+      </section>
       <section class="panel history">
         <div class="model-heading">
           <h2>Audio8 版本历史</h2>
@@ -47,22 +79,6 @@
             <button type="button" id="cancel-switch">取消</button>
           </div>
         </div>
-      </section>
-      <section class="panel benchmark">
-        <div class="model-heading">
-          <h2>离线评分</h2>
-          <label class="split-label">评分数据
-            <select id="score-split">
-              <option value="test">独立测试集</option>
-              <option value="val">验证集</option>
-            </select>
-          </label>
-        </div>
-        <p id="score-sample" class="explain"></p>
-        <div class="score-scroll" tabindex="0" role="region" aria-label="各版本指标对比">
-          <table id="score-table" aria-label="Audio8 离线评分"></table>
-        </div>
-        <p id="score-note" class="explain"></p>
       </section>
     </section>
     <form class="workspace" id="generation-form" novalidate>

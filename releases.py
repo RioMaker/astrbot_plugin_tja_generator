@@ -117,6 +117,53 @@ ADAPTIVE_GRU = replace(
 RELEASES = {r.id: r for r in (STABLE, EXPERIMENTAL, ADAPTIVE, ADAPTIVE_GRU, LEGACY)}
 SCORES = MODEL_DIR / "audio8" / "scores.json"
 TEST_SCORES = MODEL_DIR / "audio8" / "scores-test.json"
+TIMING_SCORES = MODEL_DIR / "audio8" / "timing.json"
+TEST_TIMING_SCORES = MODEL_DIR / "audio8" / "timing-test.json"
+
+
+def timing_fingerprint():
+    """Both clocks run before ONNX inference, independently of model weights."""
+    digest = hashlib.sha256()
+    for name in ("audio_analysis.py", "tempo.py"):
+        digest.update(
+            Path(__file__).with_name(name).read_bytes().replace(b"\r\n", b"\n")
+        )
+    return digest.hexdigest()
+
+
+def timing_report(*, test=False):
+    """Reject stale or incomplete timing results without hiding the chart scores."""
+    try:
+        path = TEST_TIMING_SCORES if test else TIMING_SCORES
+        data = json.loads(path.read_bytes())
+        groups = data["groups"]
+        if (
+            data["split"] != ("test" if test else "val")
+            or data["algorithm_sha256"] != timing_fingerprint()
+            or type(groups) is not int
+            or not 0 < groups < 1_000_000
+            or data["beats"] != 32
+            or data["tolerance_ms"] != 50
+        ):
+            return None
+        reference = groups * data["beats"]
+        result = {key: data[key] for key in ("groups", "beats", "tolerance_ms")}
+        for clock in ("fixed", "follow"):
+            result[clock] = {}
+            for variant in ("original", "ramp", "step"):
+                counts = data[clock][variant]
+                matches, predicted = counts["matched"], counts["predicted"]
+                if (
+                    type(matches) is not int
+                    or type(predicted) is not int
+                    or not 0 <= matches <= min(reference, predicted)
+                    or predicted > 4 * reference
+                ):
+                    return None
+                result[clock][variant] = 2 * matches / (reference + predicted)
+        return result
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def score_report(*, test=False):
@@ -138,6 +185,7 @@ def score_report(*, test=False):
                 for value in item["scores"].values()
             )
         }
+        data["timing"] = timing_report(test=test)
         return data
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None

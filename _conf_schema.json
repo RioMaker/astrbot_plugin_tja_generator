@@ -5,7 +5,7 @@
     "options": ["parameters", "audio"],
     "labels": ["仅输入参数和要求", "音频文件 + 参数和要求"],
     "default": "parameters",
-    "hint": "保存后打开侧栏「TJA生成器」，在「本次输出」选择 TJA 或 TJA + MP4，再生成和下载。",
+    "hint": "对比模型请打开侧栏「TJA生成器 → 模型版本」。保存后在「生成谱面 → 本次输出」选择 TJA 或 TJA + MP4，再生成和下载。",
     "obvious_hint": true
   },
   "render_video": {
@@ -132,7 +132,7 @@
         "options": ["stamina", "balanced", "complex"],
         "labels": ["偏体力（少换色）", "均衡", "偏复合（多换色）"],
         "default": "balanced",
-        "hint": "Audio8 R2～R4 按连段控制换色倾向。没有连续三打时三档效果相同。"
+        "hint": "测试集红蓝命中率　R1 59.49% · 复合 60.05% · GRU 61.03%。R4 沿用对应配色。R2～R4 按连段控制换色倾向，没有连续三打时三档效果相同。"
       },
       "audio_big": {
         "type": "string",
@@ -140,7 +140,7 @@
         "options": ["off", "restrained", "natural", "bold"],
         "labels": ["关闭", "克制", "自然", "强调"],
         "default": "natural",
-        "hint": "关闭时只生成小音符。其余三档按打距、重音和重复节奏挑选大饼，固定种子后只影响音符大小。"
+        "hint": "测试集大饼 F1（重合落点）　R1～R3 ██▏ 21.25%　R4 自然 ██▊ 27.87%。关闭时只生成小音符。其余三档按打距、重音和重复节奏挑选大饼，固定种子后只影响音符大小。"
       },
       "audio_timing": {
         "type": "string",
@@ -148,7 +148,7 @@
         "options": ["manual", "auto"],
         "labels": ["手动固定", "自动跟拍"],
         "default": "manual",
-        "hint": "自动跟拍会估计首拍和各小节速度。QQ 引用音频省略 BPM 时自动跟拍，指定 BPM 时锁定速度。"
+        "hint": "测试集模拟渐变速的节拍 F1　R1～R3 ███▉ 38.57%　R4 ████████ 79.45%。自动跟拍会估计首拍和各小节速度。QQ 引用音频省略 BPM 时自动跟拍，指定 BPM 时锁定速度。"
       },
       "subdivision": {
         "type": "string",

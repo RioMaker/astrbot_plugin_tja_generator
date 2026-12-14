@@ -1,4 +1,5 @@
 import { changedFields, readFields, renderSettings } from "./controls.js";
+import { chartKeys, renderComparison, timingMetrics, timingScores } from "./comparison.js";
 
 const bridge = window.AstrBotPluginView || window.AstrBotPluginPage;
 const form = document.getElementById("generation-form");
@@ -91,11 +92,16 @@ function renderScores() {
   const note = byId("score-note");
   table.replaceChildren();
   note.textContent = "";
+  renderComparison(catalog, data);
+  byId("score-details").hidden = !data?.versions;
   if (!data?.versions) {
-    sample.textContent = "暂无可核对的评分。仍可手动切换版本。";
+    sample.textContent = "";
     return;
   }
-  const scores = catalog.versions.map((v) => data.versions[v.id]);
+  const scores = catalog.versions.map((v) => {
+    const score = data.versions[v.id];
+    return score && { ...score, ...timingScores(data, v) };
+  });
   const reference = scores.find(Boolean);
   const percent = (value) => (value * 100).toFixed(2) + "%";
   sample.textContent = (data.split === "val" ? "验证集" : "测试集") + " · " + data.groups + " 组 · " +
@@ -121,6 +127,7 @@ function renderScores() {
     ["seven_correct", "七连全对 / 可比", (n, s) => n + " / " + s.sevens],
     ["stamina", "偏体力换色率"], ["balanced", "均衡换色率"], ["complex", "偏复合换色率"],
     ["ordered", "三档递增 / 可调", (n, s) => n + " / " + s.style_windows],
+    ...timingMetrics.map(([key, label]) => [key, label + " · 节拍 F1 ↑"]),
   ];
   for (const [key, label, format = percent] of metrics) {
     const row = body.insertRow();
@@ -129,8 +136,13 @@ function renderScores() {
     row.append(th);
     scores.forEach((score, index) => {
       const value = score?.[key];
-      row.append(node("td", Number.isFinite(value) ? format(value, score) : "—",
-        catalog.versions[index].id === catalog.active ? "current" : ""));
+      const cell = node("td", Number.isFinite(value) ? format(value, score) : "—",
+        catalog.versions[index].id === catalog.active ? "current" : "");
+      if (chartKeys.has(key) && Number.isFinite(value) && value >= 0 && value <= 1) {
+        cell.classList.add("scored");
+        cell.style.setProperty("--score", value * 100 + "%");
+      }
+      row.append(cell);
     });
   }
   note.textContent = (Number.isFinite(reference?.target_switch) ? "人工谱快速段换色率 " + percent(reference.target_switch) + "。" : "") +
@@ -138,8 +150,8 @@ function renderScores() {
       "，紧邻快打 " + percent(reference.target_big_near) + "，相邻小节同位 " + percent(reference.target_big_repeat) +
       "。后两项以片段内除首尾外的大饼为分母，快打指十六分或更快。" : "") +
     "四音分布距离越小越接近人工谱。红蓝和大小只看重合落点，连段要求每个落点都重合。" +
-    "末四行只统计至少有 8 对可调相邻音的片段，按片段平均。原版忽略风格和温度。" +
-    "已知 BPM 和偏移，未评估自动判拍或玩家体验。横线表示不适用或缺少评分。";
+    "三档风格只统计至少有 8 对可调相邻音的片段，按片段平均。原版忽略风格和温度。" +
+    "谱面指标使用已知 BPM 和偏移。节拍 F1 单独测自动判拍，横线表示不适用或缺少评分。";
 }
 
 function modelStatus(message, error = false) {
@@ -190,6 +202,7 @@ function showModels(data) {
   }
   modelStatus(data.warning, Boolean(data.warning));
   if (!data.test_benchmark) byId("score-split").value = "val";
+  else if (!data.benchmark) byId("score-split").value = "test";
   updateAudioVisibility();
   renderScores();
 }

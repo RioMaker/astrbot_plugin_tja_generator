@@ -1,7 +1,7 @@
 """Compare the legacy and R4 auto clocks on original and time-warped ESE clips.
 
-Usage: python -B tools/score_timing.py MODEL_ROOT ESE_ROOT [--split test]
-Print aggregate counts only. No generated music or training is involved.
+Usage: python -B tools/score_timing.py MODEL_ROOT ESE_ROOT [--split test] [--output PATH]
+Only aggregate counts are exported. No generated music or training is involved.
 """
 
 import argparse
@@ -17,8 +17,10 @@ import numpy as np
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN.parent))
 analysis = import_module(f"{PLUGIN.name}.audio_analysis")
+releases = import_module(f"{PLUGIN.name}.releases")
 SR = analysis.ANALYSIS_SAMPLE_RATE
 BEATS = 32
+TOLERANCE_MS = 50
 
 
 def read_rows(directory, split):
@@ -88,12 +90,24 @@ def compare(model, ese, split):
                 result = analysis.analyze_pcm(sample, SR, follow_tempo=follow)
                 intervals = 60 / np.repeat(result.bar_bpms, 4)[: result.beats]
                 predicted = np.r_[0, np.cumsum(intervals[:-1])] - result.offset
-                matches = (np.abs(reference[:-1, None] - predicted) <= 0.05).sum()
+                matches = (
+                    np.abs(reference[:-1, None] - predicted) <= TOLERANCE_MS / 1000
+                ).sum()
                 stats[key][i] += (matches, len(predicted), BEATS)
+    report = {
+        "split": split,
+        "algorithm_sha256": releases.timing_fingerprint(),
+        "groups": int(stats["original"][0, 2] // BEATS),
+        "beats": BEATS,
+        "tolerance_ms": TOLERANCE_MS,
+        "fixed": {},
+        "follow": {},
+    }
     for key, rows in stats.items():
         for name, (matches, n, count) in zip(("fixed", "follow"), rows):
             if not count:
                 raise ValueError("No eligible clips")
+            report[name][key] = {"matched": int(matches), "predicted": int(n)}
             print(
                 key,
                 name,
@@ -107,6 +121,7 @@ def compare(model, ese, split):
                 round(2 * matches / (n + count), 5),
                 flush=True,
             )
+    return report
 
 
 if __name__ == "__main__":
@@ -114,5 +129,8 @@ if __name__ == "__main__":
     parser.add_argument("model", type=Path)
     parser.add_argument("ese", type=Path)
     parser.add_argument("--split", choices=("val", "test"), default="val")
+    parser.add_argument("--output", type=Path, help="Write a timing scorecard")
     args = parser.parse_args()
-    compare(args.model, args.ese, args.split)
+    result = compare(args.model, args.ese, args.split)
+    if args.output:
+        args.output.write_text(json.dumps(result, indent=2) + "\n", "utf-8")

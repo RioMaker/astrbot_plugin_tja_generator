@@ -1,0 +1,35 @@
+{
+  "split": "val",
+  "algorithm_sha256": "7293f8a5c24b1581a71962b96ae6bd47c00a6fbc6106dd19f59b761c0d6e13f5",
+  "groups": 78,
+  "beats": 32,
+  "tolerance_ms": 50,
+  "fixed": {
+    "original": {
+      "matched": 2139,
+      "predicted": 2484
+    },
+    "ramp": {
+      "matched": 997,
+      "predicted": 2571
+    },
+    "step": {
+      "matched": 1347,
+      "predicted": 2508
+    }
+  },
+  "follow": {
+    "original": {
+      "matched": 2232,
+      "predicted": 2506
+    },
+    "ramp": {
+      "matched": 1990,
+      "predicted": 2552
+    },
+    "step": {
+      "matched": 1910,
+      "predicted": 2557
+    }
+  }
+}
