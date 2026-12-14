@@ -1,9 +1,10 @@
 """Request-only models. Never resolve a chat argument through Audio8 releases."""
 
 from .chart import ChartConfigError
+from .overtake import Overtake
 from .swift32 import Swift32
 
-SPECIALISTS = (Swift32,)
+SPECIALISTS = (Swift32, Overtake)
 
 
 def specialist_for(value: object):

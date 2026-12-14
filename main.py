@@ -489,6 +489,7 @@ class TjaGenerator(Star):
             )
 
         bars = result.pop("bars")
+        scrolls = tuple(result.pop("hit_scrolls", ()))
         if render_video:
             try:
                 default_title = (
@@ -501,6 +502,7 @@ class TjaGenerator(Star):
                     chart,
                     model_run=result["model"],
                     model_version=result.get("model_version", ""),
+                    hit_scrolls=scrolls,
                     show_title=bool(chart.title and chart.title != default_title),
                     difficulty_constant=options.source_constant,
                     pressure=options.pressure,
@@ -709,7 +711,7 @@ class TjaGenerator(Star):
 
     @filter.command("tja", alias={"TJA"})
     async def cmd_tja(self, event: AstrMessageEvent):
-        """引用音频发 /tja 自动配谱，/tja <BPM> 生成练习谱。加 模型=S1 试用 32 分短连，/tja help 查看帮助。"""
+        """引用音频发 /tja 自动配谱，/tja <BPM> 生成练习谱。加 模型=C1 试用超车，模型=S1 试用 32 分短连。"""
         event.stop_event()
         raw_args = extract_command_args(getattr(event, "message_str", "") or "")
         if raw_args.casefold() == "help":
@@ -735,6 +737,7 @@ class TjaGenerator(Star):
                     chart,
                     model_run=result["model"],
                     model_version=result.get("model_version", ""),
+                    hit_scrolls=tuple(result.get("hit_scrolls", ())),
                 )
                 video_bytes = await asyncio.to_thread(
                     render_mp4, render_chart, result["bars"], for_chat=True

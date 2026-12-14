@@ -2,3 +2,4 @@
 models/audio8/**/palette.json -text
 models/audio8/**/*.onnx binary
 models/swift32/**/*.onnx binary
+models/overtake/**/*.onnx binary

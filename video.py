@@ -18,6 +18,9 @@ from .chart import (
     SUPPORTED_VIDEO_FPS,
     ChartRequest,
 )
+from .chart import (
+    notes_in_bars as _notes_in_bars,
+)
 
 if TYPE_CHECKING:
     from PIL import Image, ImageDraw, ImageFont
@@ -297,19 +300,6 @@ def _compose_dynamic_background(
     return image.convert("RGB")
 
 
-def _notes_in_bars(bars: list[str], last_measure_beats: int) -> list[tuple[float, str]]:
-    notes = []
-    for bar_index, bar in enumerate(bars):
-        beats = last_measure_beats if bar_index == len(bars) - 1 else BEATS_PER_MEASURE
-        bar_fraction = beats / BEATS_PER_MEASURE
-        notes.extend(
-            (bar_index + bar_fraction * slot / len(bar), note)
-            for slot, note in enumerate(bar)
-            if note != "0"
-        )
-    return notes
-
-
 def _hit_circle_sprite() -> tuple[Image.Image, Image.Image]:
     from PIL import Image, ImageDraw
 
@@ -354,9 +344,19 @@ def _write_frames(
 
     notes = _notes_in_bars(bars, chart.last_measure_beats)
     positions = [position for position, _ in notes]
-    bar_lines = [*range(len(bars)), chart.beats / BEATS_PER_MEASURE]
     hit_x, hit_y = 61, LANE_HEIGHT // 2
     lane_width = WIDTH - LANE_X
+    if chart.hit_scrolls:
+        # In normal #SCROLL mode each note travels at its own BPM times
+        # its multiplier. A later note may enter the frame first.
+        hit_times = [chart.seconds_at(p) for p in positions]
+        bpms = chart.bar_bpms or (chart.bpm,)
+        velocities = [
+            bpms[min(int(p), len(bpms) - 1)] * speed * PIXELS_PER_BAR / 240
+            for p, speed in zip(positions, chart.hit_scrolls, strict=True)
+        ]
+        lookahead = (lane_width - hit_x + 30) / min(velocities)
+    bar_lines = [*range(len(bars)), chart.beats / BEATS_PER_MEASURE]
     lane_base = Image.new("RGB", (lane_width, LANE_HEIGHT), "#252629")
     lane_edges = ImageDraw.Draw(lane_base)
     lane_edges.rectangle((0, 0, lane_width - 1, 16), fill="#292a2e")
@@ -408,12 +408,20 @@ def _write_frames(
         lane.paste(hit_ring_rgb, (hit_x - ring_half, hit_y - ring_half), hit_ring_mask)
 
         played = bisect_right(positions, chart_position)
-        visible_end = bisect_right(
-            positions, chart_position + (lane_width - hit_x + 30) / PIXELS_PER_BAR
-        )
+        if chart.hit_scrolls:
+            visible_end = bisect_right(hit_times, seconds + lookahead)
+        else:
+            visible_end = bisect_right(
+                positions, chart_position + (lane_width - hit_x + 30) / PIXELS_PER_BAR
+            )
         for index in range(visible_end - 1, played - 1, -1):
             position, kind = notes[index]
-            x = round(hit_x + (position - chart_position) * PIXELS_PER_BAR)
+            distance = (
+                (hit_times[index] - seconds) * velocities[index]
+                if chart.hit_scrolls
+                else (position - chart_position) * PIXELS_PER_BAR
+            )
+            x = round(hit_x + distance)
             sprite_rgb, sprite_mask = sprites[kind]
             radius = sprite_rgb.width // 2
             lane.paste(sprite_rgb, (x - radius, hit_y - radius), sprite_mask)

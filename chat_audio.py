@@ -87,6 +87,9 @@ _HASH_LIKE_STEM = re.compile(r"^[0-9a-f_-]{16,}$", re.IGNORECASE)
 _SUPPORTED_NOTE_DIVISIONS = frozenset({4, 8, 12, 16, 24, 32, 48})
 
 MODEL_HELP = (
+    "C1 · 超车\n"
+    "引用音频 /tja 9.5 模型=C1，练习谱 /tja 180 9.5 模型=C1。\n"
+    "仅改变音符滚动速度，保留原节奏和鼓色。\n"
     "S1 · 32 分短连\n"
     "加 模型=S1 或 model=s1，仅本次生效。\n"
     "引用音频 /tja 9.5 模型=S1，练习谱 /tja 180 9.5 模型=S1。\n"
@@ -320,7 +323,7 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
     if allowed_subdivisions is not None:
         required = specialist.required_division if specialist else None
         if 32 in allowed_subdivisions and required != 32:
-            raise CommandUsageError("32 分音符仅支持特化模型，请加 模型=S1。")
+            raise CommandUsageError("32 分音符仅支持特化模型 S1，请用 模型=S1。")
         if required and required not in allowed_subdivisions:
             raise CommandUsageError(
                 f"{specialist.code} 的音符限制须包含 {required}，请用【16，{required}】或省略限制。"

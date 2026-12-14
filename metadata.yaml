@@ -1,7 +1,7 @@
 name: astrbot_plugin_tja_generator
 display_name: 太鼓谱面生成器
-desc: 在管理面板或 QQ 群用 Audio8 为音乐配谱。支持 /tja 引用语音、纯参数练习谱、S1 32 分短连、自定义咚咔音效和 MP4 预览。
-version: "0.10.1"
+desc: 在管理面板或 QQ 群用 Audio8 为音乐配谱。支持 /tja 引用语音、纯参数练习谱、C1 超车、S1 32 分短连、自定义咚咔音效和 MP4 预览。
+version: "0.11.0"
 author: Rio
 repo: "https://github.com/RioMaker/astrbot_plugin_tja_generator"
 astrbot_version: ">=4.29.4,<5"

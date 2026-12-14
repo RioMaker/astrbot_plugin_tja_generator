@@ -235,6 +235,20 @@ def _configured_video_fps(config: Mapping) -> int:
     return value
 
 
+def notes_in_bars(bars: list[str], last_measure_beats: int) -> list[tuple[float, str]]:
+    """Hit positions in full 4/4 measures, including a possible partial tail."""
+    notes = []
+    for bar_index, bar in enumerate(bars):
+        beats = last_measure_beats if bar_index == len(bars) - 1 else BEATS_PER_MEASURE
+        bar_fraction = beats / BEATS_PER_MEASURE
+        notes.extend(
+            (bar_index + bar_fraction * slot / len(bar), note)
+            for slot, note in enumerate(bar)
+            if note != "0"
+        )
+    return notes
+
+
 @dataclass(frozen=True)
 class ChartRequest:
     mode: str
@@ -258,6 +272,7 @@ class ChartRequest:
     video_fps: int = DEFAULT_VIDEO_FPS
     model_run: str = ""
     model_version: str = ""
+    hit_scrolls: tuple[float, ...] = ()
 
     @property
     def measures(self) -> int:
@@ -388,6 +403,7 @@ class ChartRequest:
             "",
         ]
         measures = []
+        hit = 0
         last_beats = self.last_measure_beats
         tempo = self.bpm
         for i, bar in enumerate(bars):
@@ -396,5 +412,25 @@ class ChartRequest:
                 measures.append(f"#BPMCHANGE {tempo}")
             if i == len(bars) - 1 and last_beats != BEATS_PER_MEASURE:
                 measures.append(f"#MEASURE {last_beats}/{BEATS_PER_MEASURE}")
-            measures.append(f"{bar},")
+            if not self.hit_scrolls:
+                measures.append(f"{bar},")
+                continue
+            # A newline does not end a measure. Restore normal scrolling
+            # immediately after the boosted digit, including at bar boundaries.
+            start = 0
+            for j, digit in enumerate(bar):
+                if digit == "0":
+                    continue
+                speed = self.hit_scrolls[hit]
+                hit += 1
+                if speed == 1:
+                    continue
+                if start < j:
+                    measures.append(bar[start:j])
+                measures.append(f"#SCROLL {speed:g}")
+                measures.append(digit + ("," if j == len(bar) - 1 else ""))
+                measures.append("#SCROLL 1")
+                start = j + 1
+            if start < len(bar):
+                measures.append(f"{bar[start:]},")
         return "\n".join([*headers, "#START", *measures, "#END", ""])

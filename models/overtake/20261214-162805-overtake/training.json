@@ -1,0 +1,22 @@
+{
+  "run": "20261214-162805-overtake",
+  "code": "C1",
+  "dataset": "ese-8bar-grid48-v1",
+  "manifest_sha256": "dd8334a30bc3417d12e216f2e71917bf2b63663daf8da3814fcc0907abed68d2",
+  "seed": 3101,
+  "epochs": 30,
+  "lr": 0.004,
+  "batch": 64,
+  "torch": "2.11.0+cpu",
+  "onnxruntime": "1.23.2",
+  "numpy": "2.2.4",
+  "split": "train",
+  "files": 2049,
+  "candidates": 1112358,
+  "positive_files": 104,
+  "crossings": 513,
+  "parameters": 938,
+  "checked_pairs": 1537,
+  "max_error": 1.430511474609375e-06,
+  "sha256": "5d92f081c5c6d0c7dc73b25f78ce5289be2ad74538d381e9e56548fe83197660"
+}

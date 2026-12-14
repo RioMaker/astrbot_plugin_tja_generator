@@ -315,6 +315,13 @@ class CommandParserTests(unittest.TestCase):
             self.assertEqual(spec.specialist, "S1")
             self.assertIn(32, spec.allowed_subdivisions)
             self.assertEqual(spec.base_subdivisions, (16,))
+        for args, audio in (
+            ("180 模型=C1", False),
+            ("9.5 model=c1 【16，24】", True),
+            ("模型=超车", True),
+        ):
+            spec = chat_audio.parse_tja_command(args, has_audio=audio)
+            self.assertEqual(spec.specialist, "C1")
         self.assertIsNone(
             chat_audio.parse_tja_command("title=模型=S1", has_audio=True).specialist
         )
@@ -323,6 +330,11 @@ class CommandParserTests(unittest.TestCase):
             "S",
             "S01",
             "S2",
+            "C",
+            "C2",
+            "C01",
+            "C1 【32】",
+            "C1 模型=S1",
             "../S1",
             "audio8",
             "audio8-r2",
@@ -906,6 +918,16 @@ class TjaCommandIntegrationTests(unittest.TestCase):
                 self.assertTrue(any(len(bar) == 32 for bar in bars))
                 if audio:
                     self.assertTrue(set("".join(bars)) <= set("012"))
+                self.assertEqual(saved.read_bytes(), pin)
+            event = _FakeEvent("/tja 180 9.5 【16】 模型=C1", chain=chain)
+            with patch.object(
+                self.main_mod, "render_mp4", return_value=b"mp4"
+            ) as render:
+                self.assertEqual(self._run_command(event), [])
+                self._assert_notice_and_video(event)
+                chart, bars = render.call_args.args
+                self.assertEqual(chart.model_version, "C1")
+                self.assertIn("#SCROLL", chart.render_tja(bars))
                 self.assertEqual(saved.read_bytes(), pin)
         for name in ("audio8-r1", "R3", "first8"):
             event = _FakeEvent("/tja 180 模型=" + name)

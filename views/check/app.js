@@ -407,10 +407,11 @@ sizeBefore.addEventListener("change", () => {
   }
 });
 
-function showPreview(title, tja, changedHits = [], addedHits = []) {
+function showPreview(title, tja, changedHits = [], addedHits = [], overtakeHits = []) {
   previewKind.textContent = title;
   const changed = new Set(changedHits);
   const added = new Set(addedHits);
+  const overtakes = new Set(overtakeHits);
   byId("size-compare").hidden = !changed.size;
   sizeBefore.checked = false;
   let hit = 0;
@@ -422,22 +423,27 @@ function showPreview(title, tja, changedHits = [], addedHits = []) {
       row.append(node("span", line.slice(0, colon + 1), "key"), line.slice(colon + 1));
     } else if (line.startsWith("#")) {
       row.append(node("span", line, "directive"));
-    } else if ((changed.size || added.size) && /^[0-4]+,$/.test(line)) {
-      // Hit indices survive lossless grid compaction and tempo directives.
+    } else if ((changed.size || added.size || overtakes.size) && /^[0-4]+,?$/.test(line)) {
+      // A #SCROLL directive can split a measure across multiple lines.
       let start = 0;
-      for (let i = 0; i < line.length - 1; i++) {
-        if (line[i] === "0") continue;
+      for (let i = 0; i < line.length; i++) {
+        if (line[i] === "0" || line[i] === ",") continue;
         const resized = changed.has(hit);
         const inserted = added.has(hit);
+        const fast = overtakes.has(hit);
         hit++;
-        if (!resized && !inserted) continue;
-        const note = node("mark", line[i], inserted ? "added-hit" : "resized");
+        if (!resized && !inserted && !fast) continue;
+        const note = node("mark", line[i], inserted ? "added-hit" : resized ? "resized" : "");
         if (inserted) {
           note.title = "特化模型新增的音符";
-        } else {
+        } else if (resized) {
           note.dataset.after = line[i];
           note.dataset.before = String(Number(line[i]) + (line[i] < "3" ? 2 : -2));
           note.title = note.dataset.before + " → " + line[i];
+        }
+        if (fast) {
+          note.classList.add("overtake-hit");
+          note.title = "超车加速" + (resized ? " · " + note.title : "");
         }
         row.append(line.slice(start, i), note);
         start = i + 1;
@@ -549,14 +555,16 @@ form.addEventListener("submit", async (event) => {
     if (specialist.value) payload.specialist = specialist.value;
     if (settings.input_mode === "audio" && catalog) payload.expected_version = catalog.active;
     generated = await bridge.apiPost("generate", payload);
-    showPreview("已生成", generated.tja, generated.changed_hits, generated.added_hits);
+    showPreview("已生成", generated.tja, generated.changed_hits, generated.added_hits, generated.overtake_hits);
     const modelName = generated.base_model
       ? generated.model_name
       : generated.model.endsWith("-audio8") ? "Audio8 " + (generated.model_name || "") : "First8";
     const additions = generated.added_32 == null ? "" : generated.added_32
       ? " · 绿色标出 " + generated.added_32 + " 处 32 分加打" : " · 本段无合适的 32 分落点";
+    const overtakes = !generated.overtake_hits ? "" : generated.overtake_hits.length
+      ? " · 蓝色下划线标出 " + generated.overtake_hits.length + " 处超车" : " · 本段无合适的超车位置";
     const colors = generated.color_style ? " · " + styleNames[generated.color_style] + " · 温度 " + generated.temperature : "";
-    generationDetails.textContent = modelName + additions + colors + " · " + generated.beats + " 拍 · " + generated.hits + " 打 · 种子 " + generated.seed;
+    generationDetails.textContent = modelName + additions + overtakes + colors + " · " + generated.beats + " 拍 · " + generated.hits + " 打 · 种子 " + generated.seed;
     if (generated.big_style) {
       const [lo, hi] = generated.bpm_range.map((v) => Number(v.toFixed(2)));
       const tempo = generated.bpm_changes ? lo + "～" + hi + " BPM · 变速 " + generated.bpm_changes + " 次" : lo + " BPM";
