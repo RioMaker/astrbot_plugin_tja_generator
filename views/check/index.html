@@ -43,15 +43,20 @@
         </div>
         <div id="comparison" hidden>
           <div class="compare-controls">
-            <label class="series-a">基准<select id="compare-base"></select></label>
+            <label>基准<select id="compare-base"></select></label>
             <button type="button" id="compare-swap" aria-label="交换基准和对比版本" title="交换基准和对比版本">
               <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h18l-4-4M21 16H3l4 4"/></svg>
             </button>
-            <label class="series-b">对比<select id="compare-target"></select></label>
+            <label id="target-label">对比<select id="compare-target"></select></label>
+            <div class="compare-actions">
+              <button type="button" id="compare-all">全选</button>
+              <button type="button" id="compare-pair">只看两版</button>
+            </div>
             <p id="compare-note"></p>
           </div>
+          <fieldset id="compare-versions" aria-label="显示的模型版本，至少选择两版"></fieldset>
           <div id="score-chart" aria-live="polite" aria-atomic="true"></div>
-          <p class="chart-caption">各项以百分比显示，越高越好。差值按图中数字相减（对比 − 基准），单位为百分点。大饼只看重合落点。</p>
+          <p class="chart-caption">各项以百分比显示，越高越好。斜纹标记基准，差值为各版本减去基准的百分点数，按图中数字计算。大饼只看重合落点。</p>
         </div>
         <p id="comparison-empty" class="explain" hidden></p>
         <details id="score-details" hidden>
