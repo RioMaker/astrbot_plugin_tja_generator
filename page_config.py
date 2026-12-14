@@ -47,5 +47,9 @@ def apply_page_settings(config: Mapping, schema: Mapping, settings: object) -> d
             value = apply_page_settings(
                 prior if isinstance(prior, Mapping) else {}, field["items"], value
             )
+        elif field["type"] == "file" and not isinstance(value, list):
+            raise ChartConfigError(f"请重新选择{field['description']}。")
+        elif "options" in field and value not in field["options"]:
+            raise ChartConfigError(f"请从列表中选择{field['description']}。")
         merged[key] = value
     return merged

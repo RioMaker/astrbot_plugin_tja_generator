@@ -1,9 +1,10 @@
+import { changedFields, readFields, renderSettings } from "./controls.js";
+
 const bridge = window.AstrBotPluginView || window.AstrBotPluginPage;
 const form = document.getElementById("generation-form");
 const editor = document.getElementById("editor");
 const outputOptions = document.getElementById("output-options");
 const outputMp4 = document.getElementById("output-mp4");
-const outputTja = document.getElementById("output-tja");
 const generateButton = document.getElementById("generate");
 const checkButton = document.getElementById("check");
 const downloadTemplateButton = document.getElementById("download");
@@ -11,43 +12,11 @@ const downloadGeneratedButton = document.getElementById("download-generated");
 const downloadVideo = document.getElementById("download-video");
 const videoResult = document.getElementById("video-result");
 const videoPreview = document.getElementById("video-preview");
-const previewTitle = document.getElementById("preview-title");
+const previewKind = document.getElementById("preview-kind");
 const preview = document.getElementById("preview");
 const previewEmpty = document.getElementById("preview-empty");
 const generationDetails = document.getElementById("generation-details");
 const status = document.getElementById("status");
-
-const pageHints = {
-  input_mode: "",
-  audio_files: "Audio8 根据音乐配谱，最多分析前 180 秒。请填准 BPM 和偏移。",
-  don_sound: "留空使用内置默认咚音效；可在插件设置中保存为全局默认。",
-  ka_sound: "留空使用内置默认咔音效；可在插件设置中保存为全局默认。",
-  requirements: "制谱备注。模型使用页面上的结构化参数。",
-  "chart.course": "模型生成支持鬼谱和里谱。",
-  "chart.bpm": "模型生成支持 120～240 BPM。",
-  "chart.beats": "每小节 4 拍。模型生成 1～32 拍，空白模板最长 1024 拍。",
-};
-
-const fileFieldConfig = {
-  audio_files: {
-    placeholder: "请选择参考音频",
-    buttonText: "上传音频",
-    endpoint: "audio",
-    uploadingText: "正在上传参考音频…",
-  },
-  don_sound: {
-    placeholder: "使用内置默认咚音效",
-    buttonText: "上传咚音效",
-    endpoint: "sounds/don",
-    uploadingText: "正在上传自定义咚音效…",
-  },
-  ka_sound: {
-    placeholder: "使用内置默认咔音效",
-    buttonText: "上传咔音效",
-    endpoint: "sounds/ka",
-    uploadingText: "正在上传自定义咔音效…",
-  },
-};
 
 let schema = {};
 let ready = false;
@@ -68,25 +37,28 @@ function activeVersion() {
   return catalog?.versions.find((item) => item.id === catalog.active);
 }
 
+const dialog = byId("defaults-dialog");
+let saved = {};
+let previewTimer;
+let previewRevision = 0;
+
 function updateAudioVisibility() {
   const mode = form.elements.namedItem("input_mode");
-  if (!mode) return;
   const audio = mode.value === "audio";
   const version = activeVersion();
   const showControls = audio && version?.style_controls;
-  form.querySelector('[data-setting="audio_files"]').hidden = !audio;
+  byId("audio-fields").hidden = !audio;
+  byId("audio-model").textContent = version ? "Audio8 " + version.name.split(" ")[0] : "Audio8";
   for (const field of form.querySelectorAll('[data-setting="model.pressure"], [data-setting="model.style"], .advanced-panel')) {
     field.hidden = audio;
   }
   for (const field of form.querySelectorAll('[data-setting="model.audio_style"], [data-setting="sampling.audio_temperature"]')) {
     field.hidden = !showControls;
   }
-  const hint = byId("audio-version");
-  hint.hidden = !audio;
-  hint.textContent = version
-    ? "Audio8 " + version.name + "。" + (catalog.warning || (showControls
-      ? "固定种子可对比同一落点下的不同配色。"
-      : "原版使用固定配色规则。要调风格和温度，请到「模型版本」切换。"))
+  byId("audio-version").textContent = version
+    ? catalog.warning || (showControls
+      ? "请按音乐填写 BPM 和偏移。固定种子后，可比较不同配色。"
+      : "原版采用固定配色。要调风格和温度，请切换模型版本。")
     : "未获取到 Audio8 版本，请到「模型版本」刷新。";
 }
 
@@ -236,11 +208,13 @@ async function syncModels(switchTo = null) {
 function openModels(open) {
   if (updatingModels) return;
   form.hidden = open;
+  byId("default-actions").hidden = open;
   modelPage.hidden = !open;
   generatorTab.setAttribute("aria-pressed", String(!open));
   modelTab.setAttribute("aria-pressed", String(open));
   cancelSwitch();
   if (open) syncModels();
+  else if (ready) updateSummary();
 }
 
 byId("apply-switch").addEventListener("click", () => syncModels(selected));
@@ -263,9 +237,12 @@ function setBusy(busy) {
   downloadTemplateButton.disabled = editor.disabled;
   checkButton.disabled = busy;
   downloadGeneratedButton.disabled = busy;
+  byId("restore").disabled = editor.disabled;
+  byId("save-defaults").disabled = editor.disabled || byId("dirty").hidden;
 }
 
 async function runAction(message, action) {
+  cancelPreview();
   setBusy(true);
   setStatus(message);
   try {
@@ -277,160 +254,81 @@ async function runAction(message, action) {
   }
 }
 
-function fileControl(path, meta, selection, files) {
-  const cfg = fileFieldConfig[path] ?? fileFieldConfig.audio_files;
-  const select = document.createElement("select");
-  select.add(new Option(cfg.placeholder, ""));
-  for (const file of files) select.add(new Option(file.name, file.reference));
-  if (Array.isArray(selection) && selection.length === 1) {
-    const stored = selection[0];
-    if (files.some((file) => file.reference === stored)) select.value = stored;
-  }
-
-  const uploader = document.createElement("input");
-  uploader.type = "file";
-  uploader.accept = meta.file_types.map((extension) => "." + extension).join(",");
-  uploader.hidden = true;
-  const button = document.createElement("button");
-  button.type = "button";
-  button.textContent = cfg.buttonText;
-  button.addEventListener("click", () => uploader.click());
-  uploader.addEventListener("change", async () => {
-    const file = uploader.files[0];
-    if (!file) return;
-    await runAction(cfg.uploadingText, async () => {
-      const uploaded = await bridge.upload(cfg.endpoint, file);
-      select.add(new Option(uploaded.name, uploaded.reference));
-      select.value = uploaded.reference;
-      setStatus("已选中 " + uploaded.name + "。");
-    });
-    uploader.value = "";
+function uploadFile(endpoint, file, select) {
+  return runAction("正在上传音频…", async () => {
+    const uploaded = await bridge.upload(endpoint, file);
+    select.add(new Option(uploaded.name, uploaded.reference));
+    select.value = uploaded.reference;
+    onEdit();
+    setStatus("已选中 " + uploaded.name + "。");
   });
-  const controls = document.createElement("div");
-  controls.className = "file-controls";
-  controls.append(select, button, uploader);
-  return { input: select, controls };
 }
 
-function renderField(container, path, meta, value, files) {
-  const wrapper = document.createElement("div");
-  wrapper.className = "field";
-  wrapper.dataset.setting = path;
-  const label = document.createElement("label");
-  label.textContent = meta.description;
-
-  let input;
-  let controls;
-  if (meta.type === "file") {
-    ({ input, controls } = fileControl(path, meta, value, files));
-  } else if (meta.options) {
-    input = document.createElement("select");
-    meta.options.forEach((option, index) => {
-      input.add(new Option(meta.labels?.[index] ?? option, option));
-    });
-    input.value = value ?? "";
-  } else if (meta.type === "text") {
-    input = document.createElement("textarea");
-    input.rows = 3;
-    input.value = value ?? "";
-  } else {
-    input = document.createElement("input");
-    input.type = { int: "number", float: "number", bool: "checkbox" }[meta.type] ?? "text";
-    if (input.type === "number") {
-      input.step = meta.type === "int" ? "1" : "any";
-      if (meta.slider) {
-        input.min = meta.slider.min;
-        input.max = meta.slider.max;
-      }
-    }
-    if (input.type === "checkbox") input.checked = value === true;
-    else input.value = value ?? "";
-  }
-
-  input.id = "setting-" + path.replaceAll(".", "-");
-  input.name = path;
-  label.htmlFor = input.id;
-  wrapper.append(label, controls ?? input);
-  const hint = pageHints[path] ?? meta.hint;
-  if (hint) {
-    const note = document.createElement("small");
-    note.id = input.id + "-hint";
-    note.textContent = hint;
-    input.setAttribute("aria-describedby", note.id);
-    wrapper.append(note);
-  }
-  container.append(wrapper);
+function currentSettings() {
+  return readFields(form, schema);
 }
 
-function renderGroup(key, meta, values) {
-  const advanced = key === "sampling";
-  const panel = document.createElement(advanced ? "details" : "section");
-  panel.className = "panel " + (advanced ? "advanced-panel" : "settings-panel");
-  const heading = document.createElement(advanced ? "summary" : "h2");
-  heading.textContent = meta.description;
-  const fields = document.createElement("div");
-  fields.className = key === "chart" ? "fields chart-fields" : "fields";
-  const items = key === "chart" && meta.items.title
-    ? { title: meta.items.title, ...meta.items }
-    : meta.items;
-  for (const [name, field] of Object.entries(items)) {
-    renderField(fields, key + "." + name, field, values?.[name], []);
-  }
-  panel.append(heading, fields);
-  return panel;
-}
-
-function renderSettings(data) {
-  const chart = document.getElementById("chart-fields");
-  const source = document.getElementById("source-fields");
-  const models = document.getElementById("model-fields");
-  for (const [key, meta] of Object.entries(data.schema)) {
-    if (key === "render_video") continue;
-    if (meta.type === "object") {
-      (key === "chart" ? chart : models).append(renderGroup(key, meta, data.settings[key]));
-    } else {
-      const fieldFiles = data.files?.[key] ?? (key === "audio_files" ? data.audio : []);
-      renderField(source, key, meta, data.settings[key], fieldFiles);
-    }
-  }
-
-  const inputMode = form.elements.namedItem("input_mode");
-  const style = models.querySelector('[data-setting="model.audio_style"]');
-  const temperature = models.querySelector('[data-setting="sampling.audio_temperature"]');
-  if (style && temperature) style.after(temperature);
-  inputMode.addEventListener("change", updateAudioVisibility);
-  updateAudioVisibility();
-  document.getElementById("source-panel").hidden = false;
-
-  (data.settings.render_video === true ? outputMp4 : outputTja).checked = true;
-  updateGenerateLabel();
-  schema = data.schema;
-}
-
-function readFields(fields, prefix = "") {
-  const values = {};
-  for (const [key, meta] of Object.entries(fields)) {
-    const path = prefix + key;
-    if (meta.type === "object") {
-      values[key] = readFields(meta.items, path + ".");
-    } else if (path === "render_video") {
-      values[key] = outputMp4.checked;
-    } else {
-      const input = form.elements.namedItem(path);
-      if ((path === "model.audio_style" || path === "sampling.audio_temperature")
-          && input.closest(".field").hidden) continue;
-      if (meta.type === "file") values[key] = input.value ? [input.value] : [];
-      else if (input.type === "number") values[key] = input.valueAsNumber;
-      else if (input.type === "checkbox") values[key] = input.checked;
-      else values[key] = input.value;
-    }
-  }
-  return values;
-}
-
-function updateGenerateLabel() {
+function updateSummary(values = currentSettings()) {
+  const { bpm, beats } = values.chart;
+  byId("duration").textContent = bpm > 0 && Number.isInteger(beats) && beats > 0
+    ? Math.ceil(beats / 4) + " 小节  ·  " + Number((60 * beats / bpm).toFixed(2)) + " 秒"
+    : "";
+  const custom = values.don_sound.length || values.ka_sound.length;
+  byId("sound-summary").textContent = values.video_fps + " FPS · " + (custom ? "自定义音效" : "内置音效");
   generateButton.textContent = outputMp4.checked ? "生成 TJA 和 MP4" : "生成 TJA";
+  const dirty = changedFields(values, saved, schema).rows.length > 0;
+  byId("dirty").hidden = !dirty;
+  byId("save-defaults").disabled = !dirty || editor.disabled;
 }
+
+function validateInputs() {
+  for (const input of form.querySelectorAll('input[type="number"], input[type="text"]')) {
+    if (input.closest("[hidden]")) continue;
+    const n = input.valueAsNumber;
+    let error = "";
+    if (input.name === "chart.difficulty_constant" && n > 0 && n < 2) error = "定数请填 0 或 2.0～11.1。";
+    if (input.name === "chart.bpm" && n <= 0) error = "BPM 必须大于 0。";
+    input.setCustomValidity(error);
+    if (input.validity.valid) continue;
+    const details = input.closest("details");
+    if (details) details.open = true;
+    input.focus();
+    input.reportValidity();
+    return false;
+  }
+  return true;
+}
+
+function confirmDefaults(save) {
+  if (save && !validateInputs()) return;
+  const { rows, changes } = changedFields(currentSettings(), saved, schema);
+  byId("dialog-title").textContent = save ? "保存为插件默认值？" : "重新载入默认值？";
+  byId("dialog-note").textContent = save
+    ? "下次打开将使用以下改动。QQ 的 /tja 命令也会沿用相关默认参数。"
+    : "将用插件当前保存的设置替换本页的临时修改。已上传的文件会保留。";
+  byId("confirm-defaults").textContent = save ? "确认保存" : "确认载入";
+  const list = byId("changes");
+  list.replaceChildren();
+  if (save) {
+    for (const [name, text] of rows) list.append(node("dt", name), node("dd", text));
+  }
+  dialog.returnValue = "";
+  dialog.onclose = () => {
+    if (dialog.returnValue !== "confirm") return;
+    if (!save) return loadSettings();
+    return runAction("正在保存默认值…", async () => {
+      const data = await bridge.apiPost("settings", { settings: changes, expected: saved });
+      saved = data.settings;
+      if (!generated) showPreview("空白模板", data.tja);
+      updateSummary();
+      setStatus("已保存为插件默认值。");
+    });
+  };
+  dialog.showModal();
+}
+
+byId("restore").addEventListener("click", () => confirmDefaults(false));
+byId("save-defaults").addEventListener("click", () => confirmDefaults(true));
 
 function showVideo(base64) {
   if (videoUrl) {
@@ -453,14 +351,33 @@ function showVideo(base64) {
 }
 
 function showPreview(title, tja) {
-  previewTitle.textContent = title;
-  preview.textContent = tja;
+  previewKind.textContent = title;
+  const content = document.createDocumentFragment();
+  for (const line of tja.trimEnd().split("\n")) {
+    const row = node("span", "", "line");
+    const colon = line.indexOf(":");
+    if (colon > 0) {
+      row.append(node("span", line.slice(0, colon + 1), "key"), line.slice(colon + 1));
+    } else if (line.startsWith("#")) {
+      row.append(node("span", line, "directive"));
+    } else {
+      row.textContent = line;
+    }
+    content.append(row, "\n");
+  }
+  preview.replaceChildren(content);
+  preview.scrollTop = 0;
   preview.hidden = false;
   previewEmpty.hidden = true;
 }
 
 function previewTemplate(report) {
   if (!report.valid) {
+    if (!generated) {
+      preview.hidden = true;
+      previewEmpty.hidden = false;
+      previewKind.textContent = "待检查";
+    }
     setStatus(report.message, true);
     return;
   }
@@ -468,16 +385,55 @@ function previewTemplate(report) {
   downloadGeneratedButton.hidden = true;
   generationDetails.hidden = true;
   showVideo();
-  showPreview("空白 TJA 模板", report.tja);
+  showPreview("空白模板", report.tja);
   setStatus(report.generation_error || "参数检查通过，可以生成谱面。", Boolean(report.generation_error));
 }
+
+function cancelPreview() {
+  clearTimeout(previewTimer);
+  previewRevision++;
+}
+
+function onEdit() {
+  if (!ready) return;
+  updateAudioVisibility();
+  const settings = currentSettings();
+  updateSummary(settings);
+  cancelPreview();
+  if (generated) {
+    previewKind.textContent = "上次生成";
+    setStatus("参数已更改。重新生成可更新预览和下载文件。");
+    return;
+  }
+  previewKind.textContent = "待检查";
+  setStatus("正在检查本次参数…");
+  const revision = previewRevision;
+  previewTimer = setTimeout(async () => {
+    try {
+      const report = await bridge.apiPost("check", { settings });
+      if (revision === previewRevision) previewTemplate(report);
+    } catch (error) {
+      if (revision === previewRevision) setStatus(error.message || "请重试检查参数。", true);
+    }
+  }, 400);
+}
+
+form.addEventListener("input", (event) => {
+  if (event.target.type === "file") return;
+  event.target.setCustomValidity("");
+  onEdit();
+});
 
 async function loadSettings() {
   await runAction("正在读取插件设置…", async () => {
     if (!bridge) throw new Error("请从 AstrBot 管理面板侧栏打开「TJA生成器」。");
     const [data, report] = await Promise.all([bridge.apiGet("settings"), bridge.apiGet("check")]);
-    renderSettings(data);
+    schema = data.schema;
+    saved = data.settings;
+    renderSettings(form, data, uploadFile);
     ready = true;
+    updateAudioVisibility();
+    updateSummary();
     previewTemplate(report);
   });
 }
@@ -492,23 +448,23 @@ function downloadTja(tja, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-outputOptions.addEventListener("change", updateGenerateLabel);
 checkButton.addEventListener("click", () => {
   if (!ready) return loadSettings();
+  if (!validateInputs()) return;
   return runAction("正在检查本次参数…", async () => {
-    previewTemplate(await bridge.apiPost("check", { settings: readFields(schema) }));
+    previewTemplate(await bridge.apiPost("check", { settings: currentSettings() }));
   });
 });
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (generateButton.disabled) return;
-  const settings = readFields(schema);
+  if (generateButton.disabled || !validateInputs()) return;
+  const settings = currentSettings();
   await runAction(settings.render_video ? "正在生成谱面和 MP4…" : "正在生成谱面…", async () => {
     const payload = { settings };
     if (settings.input_mode === "audio" && catalog) payload.expected_version = catalog.active;
     generated = await bridge.apiPost("generate", payload);
-    showPreview("生成的 TJA", generated.tja);
+    showPreview("已生成", generated.tja);
     const modelName = generated.model.endsWith("-audio8") ? "Audio8 " + (generated.model_name || "") : "First8";
     const colors = generated.color_style ? " · " + styleNames[generated.color_style] + " · 温度 " + generated.temperature : "";
     generationDetails.textContent = modelName + colors + " · " + generated.beats + " 拍 · " + generated.hits + " 打 · 种子 " + generated.seed;
@@ -521,6 +477,9 @@ form.addEventListener("submit", async (event) => {
       : "生成完成，可以下载 " + (generated.video_mp4 ? "TJA 和 MP4。" : "TJA。");
     const audioHint = generated.audio_name ? "试打时请把参考音频放在 TJA 同目录。" : "";
     setStatus(message + audioHint, Boolean(generated.video_error));
+    if (matchMedia("(max-width: 51rem)").matches) {
+      form.querySelector(".preview-panel").scrollIntoView({ block: "nearest" });
+    }
   });
 });
 
@@ -528,7 +487,8 @@ downloadGeneratedButton.addEventListener("click", () => {
   downloadTja(generated.tja, "chart-generated.tja");
 });
 downloadTemplateButton.addEventListener("click", () => runAction("正在准备空白 TJA…", async () => {
-  const report = await bridge.apiPost("check", { settings: readFields(schema) });
+  const report = await bridge.apiPost("check", { settings: currentSettings() });
+  if (!generated) previewTemplate(report);
   if (!report.valid) throw new Error(report.message);
   downloadTja(report.tja, "chart-template.tja");
   setStatus("已下载空白 TJA 模板。");

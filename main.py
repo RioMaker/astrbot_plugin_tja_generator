@@ -138,6 +138,7 @@ class TjaGenerator(Star):
             for field in FILE_FIELDS
         }
         self.audio_upload_lock = asyncio.Lock()
+        self.settings_lock = asyncio.Lock()
         context.register_web_api(
             f"/{PLUGIN_NAME}/models", self.models, ["GET"], "查看 Audio8 版本与离线评分"
         )
@@ -150,8 +151,8 @@ class TjaGenerator(Star):
         context.register_web_api(
             f"/{PLUGIN_NAME}/settings",
             self.settings,
-            ["GET"],
-            "读取生成页参数和参考音频",
+            ["GET", "POST"],
+            "读取生成页设置或保存插件默认参数",
         )
         context.register_web_api(
             f"/{PLUGIN_NAME}/audio", self.upload_audio, ["POST"], "上传参考音频"
@@ -238,17 +239,66 @@ class TjaGenerator(Star):
         return json_response(data, headers={"Cache-Control": "no-store"})
 
     async def settings(self):
+        if request.method == "POST":
+            payload = await request.json(default={})
+            if not isinstance(payload, Mapping) or not payload.get("settings"):
+                return error_response("请提交需要保存的参数。")
+            async with self.settings_lock:
+                return await self._save_defaults(payload)
         try:
             files_by_field = await asyncio.to_thread(self._list_all_files)
         except (ChartConfigError, OSError, RuntimeError):
             logger.warning("无法列出太鼓谱面生成器的音频文件", exc_info=True)
             files_by_field = {field: [] for field in FILE_FIELDS}
+        async with self.settings_lock:
+            defaults = page_defaults(self.config, self.page_schema)
         return json_response(
             {
                 "schema": self.page_schema,
-                "settings": page_defaults(self.config, self.page_schema),
+                "settings": defaults,
                 "audio": files_by_field[AUDIO_FILES_FIELD],
                 "files": files_by_field,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def _save_defaults(self, payload: Mapping):
+        current = page_defaults(self.config, self.page_schema)
+        if payload.get("expected") != current:
+            return error_response(
+                "插件默认值已更新，请先重新载入默认值，再保存修改。", status_code=409
+            )
+        changes = payload["settings"]
+        try:
+            config = apply_page_settings(self.config, self.page_schema, changes)
+            # Validate the two modes independently, including inactive controls.
+            parameters = changes.get("chart", {})
+            chart = await self._read_request(config, parameters)
+            if (
+                chart.mode != "audio"
+                and "audio_files" in changes
+                and config["audio_files"] != []
+            ):
+                await self._read_request({**config, "input_mode": "audio"}, parameters)
+            for mode in ("parameters", "audio"):
+                GenerationOptions.from_config(
+                    config, replace(chart, mode=mode), parameters=parameters
+                )
+        except ChartConfigError as exc:
+            return error_response(str(exc))
+
+        previous = dict(self.config)
+        self.config.update(config)
+        try:
+            await asyncio.to_thread(self.config.save_config)
+        except (OSError, TypeError, ValueError):
+            self.config.update(previous)
+            logger.exception("保存 TJA 默认参数失败")
+            return error_response("保存失败，原默认值已保留。", status_code=503)
+        return json_response(
+            {
+                "settings": page_defaults(self.config, self.page_schema),
+                "tja": chart.blank_tja(),
             },
             headers={"Cache-Control": "no-store"},
         )

@@ -8,23 +8,33 @@
   <script type="module" src="./app.js"></script>
 </head>
 <body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="music" viewBox="0 0 24 24"><path d="M9 18V5l12-2v13M9 9l12-2"/><ellipse cx="6" cy="18" rx="3" ry="2.5"/><ellipse cx="18" cy="16" rx="3" ry="2.5"/></symbol>
+    <symbol id="tune" viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/></symbol>
+    <symbol id="wave" viewBox="0 0 24 24"><path d="M2 10v4m5-8v12m5-15v18m5-13v8m5-6v4"/></symbol>
+    <symbol id="save" viewBox="0 0 24 24"><path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM7 3v6h9V3M7 21v-7h10v7"/></symbol>
+    <symbol id="undo" viewBox="0 0 24 24"><path d="M3 5v6h6M3 11a9 9 0 1 1 2 7"/></symbol>
+    <symbol id="export" viewBox="0 0 24 24"><path d="M4 13v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6M12 3v12m-5-5 5 5 5-5"/></symbol>
+    <symbol id="code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5M17 7l5 5-5 5M14 4l-4 16"/></symbol>
+  </svg>
   <main>
     <header class="page-heading">
-      <div class="drum-mark" aria-hidden="true"><span></span><span></span><span></span></div>
-      <div>
-        <h1>TJA 生成器</h1>
-        <p>以插件设置为初始值，在这里调整本次谱面并导出。</p>
+      <h1><span class="drum-mark" aria-hidden="true"></span>TJA 生成器</h1>
+      <nav class="pages" aria-label="TJA 工具">
+        <button type="button" id="open-generator" aria-controls="generation-form" aria-pressed="true">生成谱面</button>
+        <button type="button" id="open-models" aria-controls="model-page" aria-pressed="false">模型版本</button>
+      </nav>
+      <div id="default-actions">
+        <span id="dirty" hidden>已修改</span>
+        <button type="button" id="restore" disabled><svg aria-hidden="true"><use href="#undo"/></svg>载入默认值</button>
+        <button type="button" id="save-defaults" disabled><svg aria-hidden="true"><use href="#save"/></svg>保存为默认</button>
       </div>
     </header>
-    <nav class="pages" aria-label="TJA 工具">
-      <button type="button" id="open-generator" aria-controls="generation-form" aria-pressed="true">生成谱面</button>
-      <button type="button" id="open-models" aria-controls="model-page" aria-pressed="false">模型版本</button>
-      <span id="active-release">读取 Audio8 版本中…</span>
-    </nav>
     <section id="model-page" class="panel-stack" aria-label="模型版本" hidden>
       <section class="panel history">
         <div class="model-heading">
           <h2>Audio8 版本历史</h2>
+          <span id="active-release">读取 Audio8 版本中…</span>
           <button id="refresh-models" type="button">刷新</button>
         </div>
         <p class="explain">选择后会影响管理面板和 QQ 引用音频的后续生成。纯参数模式继续使用 First8。</p>
@@ -57,20 +67,52 @@
     </section>
     <form class="workspace" id="generation-form" novalidate>
       <fieldset class="editor" id="editor" aria-label="谱面设置" disabled>
-        <div id="chart-fields"></div>
-        <section class="panel source-panel" id="source-panel" hidden>
-          <h2>制谱方式与音频</h2>
-          <div class="fields" id="source-fields"></div>
-          <p class="status" id="audio-version" hidden></p>
+        <section class="panel" aria-labelledby="chart-heading">
+          <div class="panel-title">
+            <h2 id="chart-heading"><svg aria-hidden="true"><use href="#music"/></svg>谱面参数</h2>
+            <span id="duration"></span>
+          </div>
+          <div id="source-fields" class="fields">
+            <fieldset class="segments mode" aria-label="制谱方式">
+              <label><input type="radio" name="input_mode" value="parameters" checked><svg aria-hidden="true"><use href="#tune"/></svg>纯参数 <small>First8</small></label>
+              <label><input type="radio" name="input_mode" value="audio"><svg aria-hidden="true"><use href="#wave"/></svg>音频配谱 <small id="audio-model">Audio8</small></label>
+            </fieldset>
+            <div id="audio-fields" class="fields" hidden>
+              <p id="audio-version" class="hint"></p>
+            </div>
+          </div>
+          <div id="timing-fields" class="fields"></div>
+          <div id="chart-fields" class="fields"></div>
         </section>
-        <div class="panel-stack" id="model-fields"></div>
+        <section class="panel" aria-labelledby="model-heading">
+          <div class="panel-title">
+            <h2 id="model-heading"><svg aria-hidden="true"><use href="#tune"/></svg>节奏与配色</h2>
+          </div>
+          <div id="model-fields" class="fields"></div>
+        </section>
+        <section class="panel extras" aria-label="更多设置">
+          <details class="advanced-panel">
+            <summary>高级采样<span>温度、Top-k、Top-p</span></summary>
+            <div id="sampling-fields" class="fields"></div>
+          </details>
+          <details>
+            <summary>视频与音效<span id="sound-summary"></span></summary>
+            <div id="video-fields" class="fields"></div>
+          </details>
+          <details>
+            <summary>制谱备注<span>仅供核对</span></summary>
+            <div id="note-fields" class="fields"></div>
+          </details>
+        </section>
       </fieldset>
       <aside class="output" aria-label="输出与预览">
         <section class="panel output-panel" aria-labelledby="output-heading">
-          <h2 id="output-heading">本次输出</h2>
-          <fieldset class="output-options" id="output-options" aria-labelledby="output-heading" disabled>
-            <label><input type="radio" name="render_video" id="output-tja" checked> 仅 TJA</label>
-            <label><input type="radio" name="render_video" id="output-mp4"> TJA + MP4 谱面视频</label>
+          <div class="panel-title">
+            <h2 id="output-heading"><svg aria-hidden="true"><use href="#export"/></svg>本次输出</h2>
+          </div>
+          <fieldset class="segments" id="output-options" aria-labelledby="output-heading" disabled>
+            <label><input type="radio" name="render_video" id="output-tja" checked>仅 TJA</label>
+            <label><input type="radio" name="render_video" id="output-mp4">TJA + MP4</label>
           </fieldset>
           <div class="actions">
             <button type="submit" class="primary" id="generate" disabled>生成 TJA</button>
@@ -79,23 +121,33 @@
           <p id="status" class="status" role="status" aria-live="polite">正在读取插件设置…</p>
         </section>
         <section class="panel preview-panel" aria-labelledby="preview-title">
-          <div class="preview-heading">
-            <h2 id="preview-title">谱面预览</h2>
-            <p id="generation-details" hidden></p>
+          <div class="panel-title">
+            <h2 id="preview-title"><svg aria-hidden="true"><use href="#code"/></svg>谱面预览</h2>
+            <span id="preview-kind">空白模板</span>
           </div>
-          <p class="preview-empty" id="preview-empty">检查参数可预览空白模板。生成后可在此查看谱面。</p>
-          <div class="video-panel" id="video-result" hidden>
+          <p id="generation-details" hidden></p>
+          <div id="video-result" hidden>
             <video id="video-preview" aria-label="谱面视频预览" controls playsinline preload="metadata"></video>
           </div>
+          <p id="preview-empty" class="hint">填写参数后可查看 TJA 模板。</p>
           <pre id="preview" tabindex="0" aria-labelledby="preview-title" hidden></pre>
           <div class="downloads">
-            <button type="button" id="download-generated" hidden>下载生成的 TJA</button>
+            <button type="button" id="download-generated" hidden>下载 TJA</button>
             <a class="download-link" id="download-video" download="chart-preview.mp4" hidden>下载 MP4</a>
             <button type="button" id="download" disabled>下载空白 TJA</button>
           </div>
         </section>
       </aside>
     </form>
+    <dialog id="defaults-dialog" aria-labelledby="dialog-title">
+      <h2 id="dialog-title"></h2>
+      <p id="dialog-note"></p>
+      <dl id="changes"></dl>
+      <form method="dialog" class="actions">
+        <button value="cancel" autofocus>取消</button>
+        <button value="confirm" class="primary" id="confirm-defaults"></button>
+      </form>
+    </dialog>
   </main>
 </body>
 </html>

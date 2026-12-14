@@ -1,0 +1,163 @@
+import asyncio
+import copy
+import tempfile
+import unittest
+from importlib import import_module
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from test_chart import SCHEMA, defaults
+from test_chat_command import (
+    _FakeConfig,
+    _FakeContext,
+    _install_astrbot_stubs,
+    _restore_astrbot_stubs,
+)
+from test_first8 import ROOT
+
+
+class PageDefaultTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.data_dir = Path(temp.name)
+        saved = _install_astrbot_stubs(self.data_dir)
+        self.addCleanup(_restore_astrbot_stubs, saved)
+        self.main = import_module(f"{ROOT.name}.main")
+        self.config = _FakeConfig(defaults(SCHEMA), SCHEMA)
+        self.context = _FakeContext()
+        self.plugin = self.main.TjaGenerator(self.context, self.config)
+        self.initial = copy.deepcopy(dict(self.config))
+        writer = patch.object(self.config, "save_config")
+        self.write = writer.start()
+        self.addCleanup(writer.stop)
+
+    async def post(self, handler, payload):
+        with (
+            patch.object(self.main.request, "method", "POST"),
+            patch.object(
+                self.main.request, "json", AsyncMock(return_value=payload), create=True
+            ),
+        ):
+            return await handler()
+
+    async def read(self):
+        return (await self.plugin.settings())["settings"]
+
+    async def save(self, changes, expected):
+        return await self.post(
+            self.plugin.settings, {"settings": changes, "expected": expected}
+        )
+
+    async def test_save_is_explicit_and_updates_subsequent_requests(self):
+        before = await self.read()
+        edits = {
+            "chart": {"title": "新曲", "bpm": 180.25, "beats": 7, "level": 8},
+            "model": {"pressure": "high", "seed": 17},
+            "sampling": {"top_k": 4, "temperature": 0.66},
+            "render_video": True,
+        }
+        report = await self.post(self.plugin.check, {"settings": edits})
+        self.assertIn("TITLE:新曲", report["tja"])
+        self.assertEqual(self.config, self.initial)
+        self.write.assert_not_called()
+        response = await self.save(edits, before)
+        self.write.assert_called_once()
+        self.assertEqual(response["settings"], await self.read())
+        self.assertNotIn("measures", response["settings"]["chart"])
+        for group in ("chart", "model", "sampling"):
+            self.assertEqual(self.config[group], self.initial[group] | edits[group])
+        self.assertEqual((await self.plugin.check())["tja"], report["tja"])
+        spec = self.main.parse_tja_command("170", has_audio=False)
+        chart, options = self.plugin._build_chat_request(spec, None)
+        self.assertEqual((chart.beats, chart.bpm, chart.title), (7, 170, "新曲"))
+        self.assertEqual((options.pressure, options.top_k), ("high", 4))
+
+    async def test_rejects_invalid_or_hidden_values_before_writing(self):
+        before = await self.read()
+        for changes in (
+            [],
+            {"extra": "bad"},
+            {"chart": {"measures": 2}},
+            {"chart": {"beats": -1}},
+            {"chart": {"difficulty_constant": -1}},
+            {"chart": {"title": "恶意\n#END"}},
+            {"model": {"source_constant": 2.5}},
+            {"model": {"audio_style": "invalid"}},
+            {"sampling": {"audio_temperature": 5}},
+            {"sampling": {"top_p": 0}},
+            {"input_mode": "audio"},
+            {"audio_files": ["files/audio_files/../outside.wav"]},
+            {"don_sound": None},
+            {"ka_sound": ["files/ka_sound/missing.ogg"]},
+            {"render_video": 1},
+        ):
+            with self.subTest(changes=changes):
+                self.assertEqual((await self.save(changes, before))["status"], 400)
+                self.assertEqual(self.config, self.initial)
+        self.write.assert_not_called()
+
+    async def test_template_only_settings_still_work_without_changing_defaults(self):
+        before = await self.read()
+        edits = {"chart": {"beats": 1024, "course": "Normal"}}
+        report = await self.post(self.plugin.check, {"settings": edits})
+        self.assertTrue(report["valid"])
+        self.assertIn("COURSE:Normal", report["tja"])
+        self.assertEqual((await self.save(edits, before))["status"], 400)
+        self.write.assert_not_called()
+
+    async def test_audio_and_custom_sounds_must_be_real_plugin_files(self):
+        edits = {"input_mode": "audio", "model": {"audio_style": "stamina"}}
+        for field in ("audio_files", "don_sound", "ka_sound"):
+            reference = f"files/{field}/测试.ogg"
+            path = self.data_dir / reference
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"sample")
+            edits[field] = [reference]
+        saved = (await self.save(edits, await self.read()))["settings"]
+        self.assertEqual(saved["audio_files"], edits["audio_files"])
+        self.assertEqual(saved["model"]["style"], self.initial["model"]["style"])
+        updated = (await self.save({"input_mode": "parameters"}, saved))["settings"]
+        self.assertEqual(updated["audio_files"], edits["audio_files"])
+        self.assertEqual(updated["model"]["audio_style"], "stamina")
+
+    async def test_two_editors_cannot_overwrite_each_other(self):
+        expected = await self.read()
+        requests = [
+            {"settings": {"chart": {"bpm": bpm}}, "expected": expected}
+            for bpm in (166, 188)
+        ]
+        with (
+            patch.object(self.main.request, "method", "POST"),
+            patch.object(
+                self.main.request, "json", AsyncMock(side_effect=requests), create=True
+            ),
+        ):
+            first, second = await asyncio.gather(
+                self.plugin.settings(), self.plugin.settings()
+            )
+        self.assertEqual(first["settings"]["chart"]["bpm"], 166)
+        self.assertEqual(second["status"], 409)
+        self.assertEqual((await self.read())["chart"]["bpm"], 166)
+        self.write.assert_called_once()
+
+    async def test_save_error_keeps_previous_defaults_and_allows_retry(self):
+        before = await self.read()
+        self.write.side_effect = OSError("disk unavailable")
+        changes = {"chart": {"level": 10}, "model": {"seed": 42}}
+        response = await self.save(changes, before)
+        self.assertEqual(response["status"], 503)
+        self.assertEqual(self.config, self.initial)
+        self.write.side_effect = None
+        result = await self.save(changes, before)
+        self.assertEqual(result["settings"]["chart"]["level"], 10)
+
+    async def test_settings_methods_registered_and_removed(self):
+        registered = [
+            methods
+            for path, _, methods, _ in self.context.registered_web_apis
+            if path.endswith("/settings")
+        ]
+        self.assertEqual(registered, [["GET", "POST"]])
+        await self.plugin.terminate()
+        self.assertEqual(self.context.registered_web_apis, [])

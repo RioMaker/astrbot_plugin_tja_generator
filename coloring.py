@@ -153,7 +153,8 @@ def recolor(
     bits = np.zeros((lanes, n), dtype=np.int64)
     history = np.zeros((lanes, 4), dtype=np.int64)
     prefix = [1] * lanes
-    times = np.r_[np.full(4, -13), ticks]
+    # The ONNX gaps input is int64 even when NumPy defaults to int32 on Windows.
+    times = np.r_[np.full(4, -13, dtype=np.int64), ticks]
     if gru is not None:
         features = structure(ticks, context, condition)
         state = np.zeros((1, lanes, 48), np.float32)
