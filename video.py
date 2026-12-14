@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import re
 import subprocess
 import wave
 from bisect import bisect_right
+from functools import lru_cache
 from math import ceil, cos, floor, pi, sin
 from pathlib import Path
 from shutil import which
@@ -18,7 +20,7 @@ from .chart import (
 )
 
 if TYPE_CHECKING:
-    from PIL import Image, ImageFont
+    from PIL import Image, ImageDraw, ImageFont
 
 WIDTH = 960
 HEIGHT = 540
@@ -54,10 +56,12 @@ LANE_X = 226
 LANE_TOP = 205
 LANE_HEIGHT = 121
 PIXELS_PER_BAR = 700
+HUD_SCALE = 4
+HUD_FADE_SECONDS = 0.15
 _PRESSURE_STYLE = {
-    "low": ("低", "#e8f6f5", "#2f9e95", "#1c6b64"),
-    "mid": ("中", "#fff4e2", "#df8a24", "#8a4b06"),
-    "high": ("高", "#fdebe8", "#d9483b", "#962319"),
+    "low": ("低", "#25959b"),
+    "mid": ("中", "#dd6842"),
+    "high": ("高", "#ce403a"),
 }
 _FPS_MAXRATE = {
     60: ("2000k", "4000k"),
@@ -113,6 +117,34 @@ def _note_sprites(disc: Image.Image) -> dict[str, tuple[Image.Image, Image.Image
         sprites[small] = (small_img.convert("RGB"), small_img.getchannel("A"))
         sprites[big] = (big_img.convert("RGB"), big_img.getchannel("A"))
     return sprites
+
+
+def _model_watermark(run: str) -> str:
+    match = re.fullmatch(r"(\d{8}-\d{6})-(.+)", run)
+    if not match:
+        return run
+    version, name = match.groups()
+    return f"{name.capitalize()}  ·  {version}"
+
+
+def _hud_text(
+    draw: ImageDraw.ImageDraw,
+    x: int,
+    y: int,
+    text: str,
+    size: int,
+    color: str,
+    *,
+    right_align: bool = False,
+) -> None:
+    from PIL import ImageFont
+
+    font = ImageFont.truetype(str(TITLE_FONT), size * HUD_SCALE)
+    # Align the visible glyphs, including CJK labels and decimal numbers.
+    left, top, right, bottom = font.getbbox(text)
+    dx = right if right_align else (left + right) / 2
+    origin = (round(x * HUD_SCALE - dx), round(y * HUD_SCALE - (top + bottom) / 2))
+    draw.text(origin, text, font=font, fill=color)
 
 
 def _static_white_layout(
@@ -184,6 +216,21 @@ def _static_white_layout(
         anchor="lm",
     )
 
+    if chart.model_run:
+        mark = Image.new("RGBA", (250 * HUD_SCALE, 40 * HUD_SCALE))
+        _hud_text(
+            ImageDraw.Draw(mark),
+            248,
+            20,
+            _model_watermark(chart.model_run),
+            14,
+            "#a2a4a7",
+            right_align=True,
+        )
+        background.alpha_composite(
+            mark.resize((250, 40), Image.Resampling.LANCZOS), (WIDTH - 272, 9)
+        )
+
     if chart.show_title and chart.title.strip():
         draw.text(
             (WIDTH // 2, 392),
@@ -205,50 +252,36 @@ def _compose_dynamic_background(
     pressure: str,
     show_title: bool,
     label_font: ImageFont.FreeTypeFont,
-    hud_font: ImageFont.FreeTypeFont,
 ) -> Image.Image:
-    from PIL import ImageDraw
+    from PIL import Image, ImageDraw
 
     image = static_bg.copy()
     draw = ImageDraw.Draw(image)
     draw.text((111, 285), f"{bpm:g} BPM", font=label_font, fill="#582b2a", anchor="lm")
 
-    p_label, p_fill, p_outline, p_text = _PRESSURE_STYLE.get(
-        pressure, _PRESSURE_STYLE["mid"]
-    )
-    const_text = f"定数 {constant:g}" if constant is not None else "定数 自动"
-    pills = (
-        (f"当前 BPM  {bpm:g}", "#f4f2ef", "#b9b3aa", "#2b2528"),
-        (const_text, "#edf5fc", "#5690c4", "#1b4d78"),
-        (f"局部压力  {p_label}", p_fill, p_outline, p_text),
-    )
-
-    pad_x = 24 if not show_title else 20
-    pill_h = 56 if not show_title else 46
-    gap = 20
-    center_y = 434 if not show_title else 478
-    widths = [ceil(hud_font.getlength(text)) + 2 * pad_x for text, *_ in pills]
-    total_w = sum(widths) + gap * (len(pills) - 1)
-    cursor_x = (WIDTH - total_w) // 2
-    top_y = center_y - pill_h // 2
-    bottom_y = center_y + pill_h // 2
-
-    for (text, fill, outline, fg), width in zip(pills, widths):
+    scale = HUD_SCALE
+    hud = Image.new("RGBA", (520 * scale, 90 * scale))
+    draw = ImageDraw.Draw(hud)
+    for x in (182, 338):
         draw.rounded_rectangle(
-            (cursor_x, top_y, cursor_x + width, bottom_y),
-            radius=pill_h // 2,
-            fill=fill,
-            outline=outline,
-            width=3,
+            (x * scale - 2, 24 * scale, x * scale + 2, 66 * scale),
+            radius=2,
+            fill="#e3e3e3",
         )
-        draw.text(
-            (cursor_x + width // 2, center_y),
-            text,
-            font=hud_font,
-            fill=fg,
-            anchor="mm",
-        )
-        cursor_x += width + gap
+    p_label, p_color = _PRESSURE_STYLE.get(pressure, _PRESSURE_STYLE["mid"])
+    const_text = f"{constant:g}" if constant is not None else "自动"
+    columns = (
+        (104, "BPM", f"{bpm:g}", 37, "#28292c"),
+        (260, "定数", const_text, 37 if constant is not None else 28, "#28292c"),
+        (416, "局部压力", p_label, 30, p_color),
+    )
+    for x, label, value, size, color in columns:
+        _hud_text(draw, x, 23, label, 16, "#77797d")
+        _hud_text(draw, x, 60, value, size, color)
+    image.alpha_composite(
+        hud.resize((520, 90), Image.Resampling.LANCZOS),
+        ((WIDTH - 520) // 2, 433 if show_title else 388),
+    )
 
     return image.convert("RGB")
 
@@ -300,7 +333,6 @@ def _write_frames(
         title_font = ImageFont.truetype(str(TITLE_FONT), 42)
         level_font = ImageFont.truetype(str(TITLE_FONT), 23)
         label_font = ImageFont.truetype(str(TITLE_FONT), 17)
-        hud_font = ImageFont.truetype(str(TITLE_FONT), 20 if chart.show_title else 24)
         static_bg = _static_white_layout(chart, title_font, level_font)
     except OSError as exc:
         raise VideoRenderError("视频素材缺失或无法读取，请重新安装完整插件。") from exc
@@ -325,26 +357,36 @@ def _write_frames(
     measure_count = max(1, len(bars))
     bar_pressures = chart.bar_pressures or (chart.pressure,) * measure_count
     bar_bpms = chart.bar_bpms or (chart.bpm,) * measure_count
-    bg_cache: dict[tuple[float, float | None, str], Image.Image] = {}
+    states = [
+        (
+            bar_bpms[min(i, len(bar_bpms) - 1)],
+            bar_pressures[min(i, len(bar_pressures) - 1)],
+        )
+        for i in range(measure_count)
+    ]
+
+    @lru_cache(maxsize=4)
+    def background(bpm: float, pressure: str) -> Image.Image:
+        return _compose_dynamic_background(
+            static_bg,
+            bpm=bpm,
+            constant=chart.difficulty_constant,
+            pressure=pressure,
+            show_title=chart.show_title,
+            label_font=label_font,
+        )
 
     for frame in range(frame_count):
         chart_position = (frame / render_fps - LEAD_IN) / bar_length
         bar_idx = min(max(0, floor(chart_position)), measure_count - 1)
-        cur_bpm = bar_bpms[min(bar_idx, len(bar_bpms) - 1)]
-        cur_pressure = bar_pressures[min(bar_idx, len(bar_pressures) - 1)]
-        cache_key = (cur_bpm, chart.difficulty_constant, cur_pressure)
-        bg_rgb = bg_cache.get(cache_key)
-        if bg_rgb is None:
-            bg_rgb = _compose_dynamic_background(
-                static_bg,
-                bpm=cur_bpm,
-                constant=chart.difficulty_constant,
-                pressure=cur_pressure,
-                show_title=chart.show_title,
-                label_font=label_font,
-                hud_font=hud_font,
-            )
-            bg_cache[cache_key] = bg_rgb
+        state = states[bar_idx]
+        bg_rgb = background(*state)
+        elapsed = (chart_position - bar_idx) * bar_length
+        if bar_idx and elapsed < HUD_FADE_SECONDS and state != states[bar_idx - 1]:
+            previous = background(*states[bar_idx - 1])
+            image = Image.blend(previous, bg_rgb, elapsed / HUD_FADE_SECONDS)
+        else:
+            image = bg_rgb.copy()
 
         lane = lane_base.copy()
         draw = ImageDraw.Draw(lane)
@@ -365,7 +407,6 @@ def _write_frames(
             radius = sprite_rgb.width // 2
             lane.paste(sprite_rgb, (x - radius, hit_y - radius), sprite_mask)
 
-        image = bg_rgb.copy()
         image.paste(lane, (LANE_X, LANE_TOP))
         if raw:
             stream.write(image.tobytes())

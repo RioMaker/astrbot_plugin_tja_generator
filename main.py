@@ -384,6 +384,7 @@ class TjaGenerator(Star):
                 )
                 render_chart = replace(
                     chart,
+                    model_run=result["model"],
                     show_title=bool(chart.title and chart.title != default_title),
                     difficulty_constant=options.source_constant,
                     pressure=options.pressure,
@@ -547,7 +548,10 @@ class TjaGenerator(Star):
                 )
                 result = await asyncio.to_thread(self.model.generate, chart, options)
                 del options  # Release decoded audio before encoding the full video.
-                video_bytes = await asyncio.to_thread(render_mp4, chart, result["bars"])
+                render_chart = replace(chart, model_run=result["model"])
+                video_bytes = await asyncio.to_thread(
+                    render_mp4, render_chart, result["bars"]
+                )
                 video_path = await asyncio.to_thread(
                     _save_chat_video, self.data_dir, video_bytes
                 )

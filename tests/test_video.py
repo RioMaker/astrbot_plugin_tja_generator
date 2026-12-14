@@ -216,72 +216,99 @@ class PreviewTests(unittest.TestCase):
             self.assertIn(b"mp4a", clip)
             self.assertNotIn(b"Versilian Community Sample Library", clip)
 
-    def test_dynamic_bottom_hud_hides_title_by_default_and_updates_by_progress(self):
+    def _still(self, chart):
+        from PIL import Image
+
+        with BytesIO() as stream:
+            video._write_frames(stream, chart, BARS, 1, raw=True)
+            return Image.frombytes(
+                "RGB", (video.WIDTH, video.HEIGHT), stream.getvalue()
+            )
+
+    def test_model_run_only_changes_the_top_right_watermark(self):
+        from PIL import ImageChops
+
+        bare = self._still(self.chart)
+        for run, label in (
+            ("20261212-152124-audio8", "Audio8  ·  20261212-152124"),
+            ("20261209-111400-first8", "First8  ·  20261209-111400"),
+        ):
+            with self.subTest(run=run):
+                self.assertEqual(video._model_watermark(run), label)
+                marked = self._still(replace(self.chart, model_run=run))
+                left, top, right, bottom = ImageChops.difference(marked, bare).getbbox()
+                self.assertGreater(left, 680)
+                self.assertGreater(top, 10)
+                self.assertLessEqual(right, video.WIDTH - 20)
+                self.assertLess(bottom, 50)
+        self.assertEqual(video._model_watermark("custom-run"), "custom-run")
+
+    def test_hud_has_fixed_columns_and_moves_below_a_custom_title(self):
         from PIL import Image, ImageChops
 
-        def render_frame(chart_obj, frame_idx, total_frames=1, fps=60):
-            with BytesIO() as stream:
-                video._write_frames(
-                    stream,
-                    chart_obj,
-                    ["1020", "2010"],
-                    total_frames,
-                    raw=False,
-                    fps=fps,
-                )
-                data = stream.getvalue()
-            # Split concatenated JPEGs by SOI marker when total_frames > 1
-            parts = [b"\xff\xd8" + chunk for chunk in data.split(b"\xff\xd8")[1:]]
-            with Image.open(BytesIO(parts[frame_idx])) as rendered:
-                return rendered.convert("RGB")
-
-        # 1) Default hides custom title at y=365..410, while show_title=True renders it.
-        default_chart = replace(
-            self.chart,
-            beats=8,
-            title="超级炫酷自定义标题",
-            show_title=False,
-            difficulty_constant=8.0,
-            bar_pressures=("low", "high"),
+        chart = replace(self.chart, title="自定义标题", difficulty_constant=None)
+        plain = self._still(chart)
+        titled = self._still(replace(chart, show_title=True))
+        rated = self._still(replace(chart, difficulty_constant=8.5))
+        white = Image.new("RGB", plain.size, "#fdfdfc")
+        title_band = (180, 350, 780, 400)
+        self.assertIsNone(
+            ImageChops.difference(plain, white).crop(title_band).getbbox()
         )
-        titled_chart = replace(default_chart, show_title=True)
-        img_default = render_frame(default_chart, 0)
-        img_titled = render_frame(titled_chart, 0)
-        title_band = (180, 360, 780, 400)
-        default_diff = ImageChops.difference(
-            img_default.crop(title_band),
-            Image.new("RGB", (600, 40), "#fdfdfc"),
-        )
-        titled_diff = ImageChops.difference(
-            img_titled.crop(title_band),
-            Image.new("RGB", (600, 40), "#fdfdfc"),
-        )
-        # No title rendered when show_title=False (all pixels remain near white background).
-        self.assertLessEqual(
-            max(max(extrema) for extrema in default_diff.getextrema()), 4
-        )
-        # Custom title renders high-contrast text in the title band when show_title=True.
-        self.assertGreater(
-            max(max(extrema) for extrema in titled_diff.getextrema()), 100
-        )
-
-        # 2) Dynamic HUD updates when song progresses from bar 0 ("low") to bar 1 ("high").
-        # At 240 BPM, 1 bar = 1.0s; LEAD_IN = 1.5s -> bar 0 at t=1.6s, bar 1 at t=2.6s.
-        fps = 10
-        total_frames = 30
-        frame_bar0 = render_frame(default_chart, 16, total_frames=total_frames, fps=fps)
-        frame_bar1 = render_frame(default_chart, 26, total_frames=total_frames, fps=fps)
-        hud_band = (80, 395, 880, 475)
         self.assertIsNotNone(
-            ImageChops.difference(
-                frame_bar0.crop(hud_band), frame_bar1.crop(hud_band)
-            ).getbbox()
+            ImageChops.difference(titled, white).crop(title_band).getbbox()
         )
+        hud = (220, 400, 740, 470)
+        self.assertEqual(plain.crop(hud), titled.crop((220, 445, 740, 515)))
+        for x in (324, 480, 636):
+            column = (x - 65, 429, x + 65, 470)
+            self.assertIsNotNone(
+                ImageChops.difference(plain, white).crop(column).getbbox()
+            )
+        changed = ImageChops.difference(plain, rated).getbbox()
+        self.assertGreater(changed[0], 402)
+        self.assertLess(changed[2], 558)
+
+    def test_changed_values_fade_for_150_ms_independent_of_frame_rate(self):
+        from PIL import Image
+
+        chart = replace(
+            self.chart,
+            beats=12,
+            bar_bpms=(180.5, 190.0, 190.0),
+            bar_pressures=("low", "high", "high"),
+            difficulty_constant=8.5,
+        )
+        hud = (220, 400, 740, 470)
+        old = self._still(chart).crop(hud)
+        new = self._still(
+            replace(chart, bar_bpms=(190.0,), bar_pressures=("high",))
+        ).crop(hud)
+        self.assertNotEqual(old, new)
+        size = (video.WIDTH, video.HEIGHT)
+        for fps in (60, 90, 120):
+            with self.subTest(fps=fps), BytesIO() as stream:
+                # At 240 BPM each bar lasts one second. Start at the first change.
+                end = math.ceil(0.15 * fps)
+                with patch.object(video, "LEAD_IN", -1.0):
+                    video._write_frames(
+                        stream, chart, ["0"] * 3, end + 2, raw=True, fps=fps
+                    )
+                stream.seek(0)
+                for frame in range(end + 2):
+                    rgb = stream.read(video.WIDTH * video.HEIGHT * 3)
+                    actual = Image.frombytes("RGB", size, rgb).crop(hud)
+                    progress = min(1.0, frame / (0.15 * fps))
+                    self.assertEqual(actual, Image.blend(old, new, progress))
+
+        # The next bar has identical values. It must not replay the transition.
+        with patch.object(video, "LEAD_IN", -2.05):
+            self.assertEqual(self._still(chart).crop(hud), new)
 
     @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")
-    def test_high_fps_60_and_120_export_valid_mp4(self):
+    def test_supported_frame_rates_export_valid_mp4(self):
         ffprobe = which("ffprobe")
-        for target_fps in (60, 120):
+        for target_fps in (60, 90, 120):
             with self.subTest(fps=target_fps):
                 chart = replace(self.chart, beats=8, video_fps=target_fps)
                 clip = video.render_mp4(chart, ["1020", "2010"])

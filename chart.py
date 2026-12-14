@@ -254,6 +254,7 @@ class ChartRequest:
     bar_pressures: tuple[str, ...] | None = None
     bar_bpms: tuple[float, ...] | None = None
     video_fps: int = DEFAULT_VIDEO_FPS
+    model_run: str = ""
 
     @property
     def measures(self) -> int:

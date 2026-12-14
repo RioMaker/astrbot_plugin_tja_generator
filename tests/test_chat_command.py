@@ -571,14 +571,22 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         for grid in ("16", "auto"):
             with self.subTest(grid=grid):
                 settings["model"] = {"subdivision": grid}
-                with patch.object(
-                    self.main_mod.request,
-                    "json",
-                    AsyncMock(return_value={"settings": settings}),
-                    create=True,
+                with (
+                    patch.object(
+                        self.main_mod.request,
+                        "json",
+                        AsyncMock(
+                            return_value={"settings": settings, "render_video": True}
+                        ),
+                        create=True,
+                    ),
+                    patch.object(
+                        self.main_mod, "render_mp4", return_value=b"mp4"
+                    ) as render,
                 ):
                     result = asyncio.run(self.plugin.generate())
                 self.assertEqual(result["model"], "20261212-152124-audio8")
+                self.assertEqual(render.call_args.args[0].model_run, result["model"])
                 self.assertIn("WAVE:pulse.wav\nOFFSET:-0.3\n", result["tja"])
                 self.assertIn("#MEASURE 1/4", result["tja"])
                 self.assertGreater(result["hits"], 0)
@@ -611,7 +619,11 @@ class TjaCommandIntegrationTests(unittest.TestCase):
                 yielded.append(item)
             return yielded
 
-        yielded = asyncio.run(run())
+        with patch.object(
+            self.main_mod, "render_mp4", wraps=self.main_mod.render_mp4
+        ) as render:
+            yielded = asyncio.run(run())
+        self.assertEqual(render.call_args.args[0].model_run, "20261209-111400-first8")
         self.assertTrue(event.stopped)
         self.assertEqual(yielded, [])
         self.assertEqual(len(event.sent), 1)
