@@ -544,6 +544,8 @@ def _encode_command(
     chart: ChartRequest,
     duration: float,
     fps: int,
+    *,
+    for_chat: bool = False,
 ) -> list[str]:
     maxrate, bufsize = _FPS_MAXRATE.get(fps, ("2000k", "4000k"))
     command = [
@@ -597,6 +599,21 @@ def _encode_command(
         "-threads",
         "2",
     ]
+    if for_chat:
+        # Keep decode and display order identical for inline playback. Bound
+        # the distance to a seek point in seconds at every configured FPS.
+        command += [
+            "-profile:v",
+            "baseline",
+            "-bf",
+            "0",
+            "-refs",
+            "1",
+            "-g",
+            str(2 * fps),
+            "-sc_threshold",
+            "0",
+        ]
     if use_audio:
         delay = round(max(0, audio_start) * 1000)
         command += [
@@ -639,16 +656,13 @@ def _encode_command(
 
 
 def _encode(
-    encoder: str,
-    hits: Path,
-    output: Path,
+    command: list[str],
     chart: ChartRequest,
     bars: list[str],
     frame_count: int,
     duration: float,
     fps: int,
 ) -> None:
-    command = _encode_command(encoder, hits, output, chart, duration, fps)
     timeout = max(45, ceil(duration * (fps / 15)) + 30)
     process = subprocess.Popen(
         command,
@@ -686,7 +700,9 @@ def _encode(
         raise write_error
 
 
-def render_mp4(chart: ChartRequest, bars: list[str]) -> bytes:
+def render_mp4(
+    chart: ChartRequest, bars: list[str], *, for_chat: bool = False
+) -> bytes:
     encoder = which("ffmpeg")
     if encoder is None:
         raise VideoRenderError("服务器找不到 FFmpeg。请安装后再生成 MP4。")
@@ -700,7 +716,10 @@ def render_mp4(chart: ChartRequest, bars: list[str]) -> bytes:
             output = Path(directory) / "preview.mp4"
             hits = Path(directory) / "hits.wav"
             _write_hit_track(hits, chart, bars, duration, encoder=encoder)
-            _encode(encoder, hits, output, chart, bars, frame_count, duration, fps)
+            command = _encode_command(
+                encoder, hits, output, chart, duration, fps, for_chat=for_chat
+            )
+            _encode(command, chart, bars, frame_count, duration, fps)
             if not 0 < output.stat().st_size <= MAX_VIDEO_BYTES:
                 raise VideoRenderError("MP4 大小超出预览限制。")
             return output.read_bytes()

@@ -675,6 +675,7 @@ class TjaCommandIntegrationTests(unittest.TestCase):
                     render.call_args.args[0].model_version, result["model_version"]
                 )
                 self.assertEqual(render.call_args.args[0].model_run, result["model"])
+                self.assertFalse(render.call_args.kwargs.get("for_chat", False))
                 self.assertIn("WAVE:pulse.wav\nOFFSET:-0.3\n", result["tja"])
                 self.assertIn("#MEASURE 1/4", result["tja"])
                 self.assertGreater(result["hits"], 0)
@@ -712,6 +713,7 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         ) as render:
             yielded = asyncio.run(run())
         self.assertEqual(render.call_args.args[0].model_run, "20261209-111400-first8")
+        self.assertTrue(render.call_args.kwargs["for_chat"])
         self.assertTrue(event.stopped)
         self.assertEqual(yielded, [])
         self.assertEqual(len(event.sent), 1)

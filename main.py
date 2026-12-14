@@ -600,7 +600,7 @@ class TjaGenerator(Star):
                     model_version=result.get("model_version", ""),
                 )
                 video_bytes = await asyncio.to_thread(
-                    render_mp4, render_chart, result["bars"]
+                    render_mp4, render_chart, result["bars"], for_chat=True
                 )
                 video_path = await asyncio.to_thread(
                     _save_chat_video, self.data_dir, video_bytes

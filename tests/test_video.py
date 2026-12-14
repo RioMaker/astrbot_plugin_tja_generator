@@ -1,9 +1,11 @@
+import json
 import math
 import subprocess
 import tempfile
 import unittest
 import wave
 from dataclasses import replace
+from fractions import Fraction
 from importlib import import_module
 from io import BytesIO
 from pathlib import Path
@@ -308,6 +310,87 @@ class PreviewTests(unittest.TestCase):
         # The next bar has identical values. It must not replay the transition.
         with patch.object(video, "LEAD_IN", -2.05):
             self.assertEqual(self._still(chart).crop(hud), new)
+
+    @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")
+    def test_chat_note_scrolls_through_keyframe_and_hud_change(self):
+        import numpy as np
+
+        chart = replace(
+            self.chart, beats=8, bpm=180, video_fps=60, bar_pressures=("low", "high")
+        )
+        clip = video.render_mp4(chart, ["0", "01000000"], for_chat=True)
+        # Decode a strip through the red note, preserving any skipped frames.
+        strip = subprocess.run(
+            [
+                which("ffmpeg"),
+                "-v",
+                "error",
+                "-i",
+                "pipe:0",
+                "-an",
+                "-vf",
+                "crop=640:4:320:264",
+                "-vsync",
+                "0",
+                "-pix_fmt",
+                "rgb24",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ],
+            input=clip,
+            capture_output=True,
+            check=True,
+            timeout=10,
+        ).stdout
+        rgb = np.frombuffer(strip, dtype=np.uint8).reshape(-1, 4, 640, 3).mean(axis=1)
+        # The note hits at 3 s. Follow it across the keyframe at 2 s and the
+        # start of the second bar at 2.833 s while it is fully inside the crop.
+        visible = rgb[112:174]
+        red = visible[:, :, 0] - visible[:, :, 2] > 70
+        self.assertTrue(red.any(axis=1).all())
+        centers = (red @ np.arange(640)) / red.sum(axis=1)
+        expected_step = video.PIXELS_PER_BAR * chart.bpm / (240 * chart.video_fps)
+        np.testing.assert_allclose(-np.diff(centers), expected_step, atol=2.0)
+
+    @unittest.skipUnless(
+        which("ffmpeg") and which("ffprobe"), "FFmpeg and FFprobe required"
+    )
+    def test_chat_stream_has_even_timestamps_without_frame_reordering(self):
+        for fps in (60, 90, 120):
+            with self.subTest(fps=fps):
+                chart = replace(self.chart, beats=8, video_fps=fps)
+                clip = video.render_mp4(chart, ["1212" * 4, "2121" * 4], for_chat=True)
+                info = json.loads(
+                    subprocess.run(
+                        [
+                            which("ffprobe"),
+                            "-v",
+                            "error",
+                            "-select_streams",
+                            "v:0",
+                            "-show_entries",
+                            "stream=profile,time_base:packet=pts,dts,flags",
+                            "-of",
+                            "json",
+                            "pipe:0",
+                        ],
+                        input=clip,
+                        capture_output=True,
+                        check=True,
+                        timeout=10,
+                    ).stdout
+                )
+                stream = info["streams"][0]
+                self.assertIn("Baseline", stream["profile"])
+                packets = info["packets"]
+                # Two one-second bars plus the lead-in and tail.
+                self.assertEqual(len(packets), 4 * fps)
+                tick = Fraction(stream["time_base"])
+                for index, packet in enumerate(packets):
+                    self.assertEqual(packet["pts"], packet["dts"])
+                    self.assertEqual(packet["pts"] * tick, Fraction(index, fps))
+                    self.assertEqual("K" in packet["flags"], index % (2 * fps) == 0)
 
     @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")
     def test_supported_frame_rates_export_valid_mp4(self):
