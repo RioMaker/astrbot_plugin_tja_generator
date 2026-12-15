@@ -27,6 +27,8 @@ class AudioRelease:
     adaptive: bool = False
     section_run: str = ""
     sections: str = ""
+    policy_run: str = ""
+    policy: str = ""
 
     def load(self, root: Path):
         directory = root / self.directory
@@ -62,12 +64,14 @@ class AudioRelease:
             "style_controls": bool(self.palette),
             "adaptive": self.adaptive,
             "section_run": self.section_run,
+            "policy_run": self.policy_run,
             "hashes": {
                 "placement": self.placement,
                 "color": self.color,
                 "palette": self.palette,
                 "gru": self.gru,
                 **({"sections": self.sections} if self.sections else {}),
+                **({"policy": self.policy} if self.policy else {}),
             },
         }
 
@@ -127,8 +131,25 @@ SECTIONAL = replace(
     section_run="20261215-114912-audio8-r5",
     sections="f6e3a3bd840075e9aa412bcabdfc377adb8bdd7b713b4598a2e00b028e549fd5",
 )
+CALIBRATED = replace(
+    SECTIONAL,
+    id="audio8-r6",
+    name="R6 · 乐段定数",
+    description="试用版。按最难连续 4 小节校准定数，区分主歌和副歌候选，按有效时长控制全谱打数。8 小节及以内沿用 R4。",
+    policy_run="20261215-160436-audio8-r6",
+    policy="8186c5a08938a6271ffca7486f812d1927c2bc17438d0219e47d975539985372",
+)
 RELEASES = {
-    r.id: r for r in (STABLE, EXPERIMENTAL, ADAPTIVE, ADAPTIVE_GRU, SECTIONAL, LEGACY)
+    r.id: r
+    for r in (
+        STABLE,
+        EXPERIMENTAL,
+        ADAPTIVE,
+        ADAPTIVE_GRU,
+        SECTIONAL,
+        CALIBRATED,
+        LEGACY,
+    )
 }
 SCORES = MODEL_DIR / "audio8" / "scores.json"
 TEST_SCORES = MODEL_DIR / "audio8" / "scores-test.json"
@@ -213,6 +234,48 @@ def section_report(*, test=False):
         return None
 
 
+def calibration_report(*, test=False):
+    """Only compare like-for-like target sweeps for the registered weights."""
+    split = "test" if test else "val"
+    path = MODEL_DIR / "audio8" / CALIBRATED.policy_run / f"{split}.json"
+    try:
+        data = json.loads(path.read_bytes())
+        targets = [4.5, 5.5, 6.5, 7.5, 8, 8.5, 9, 9.5, 10, 10.5, 11.1]
+        if (
+            data["split"] != split
+            or data["clock"] != "reference"
+            or data["grid"] != 16
+            or data["targets"] != targets
+            or type(data["charts"]) is not int
+            or not 0 < data["charts"] < 1_000_000
+        ):
+            return None
+        total = len(targets) * data["charts"]
+        scores = {}
+        for release in (STABLE, SECTIONAL, CALIBRATED):
+            entry = data["versions"][release.id]
+            if entry["hashes"] != release.describe()["hashes"]:
+                return None
+            values = {}
+            for key in ("peak", "clip_grade", "v2", "v3"):
+                metric = entry[key]["manual"]
+                value = metric["mae"]
+                if (
+                    metric["n"] != total
+                    or type(value) not in (int, float)
+                    or not 0 <= value < 20
+                ):
+                    return None
+                values[key] = value
+            placement = entry["placement_f1"]
+            if type(placement) not in (int, float) or not 0 <= placement <= 1:
+                return None
+            scores[release.id] = {**values, "placement": placement}
+        return {"charts": data["charts"], "total": total, "versions": scores}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def score_report(*, test=False):
     """A missing scorecard must not disable switching or label a new graph with old scores."""
     try:
@@ -234,6 +297,7 @@ def score_report(*, test=False):
         }
         data["timing"] = timing_report(test=test)
         data["sections"] = section_report(test=test)
+        data["calibration"] = calibration_report(test=test)
         return data
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None

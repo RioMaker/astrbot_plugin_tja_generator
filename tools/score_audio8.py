@@ -270,10 +270,11 @@ def score(root, split):
         predictions[releases.ADAPTIVE.id] >= 3,
         predictions[releases.ADAPTIVE_GRU.id] >= 3,
     )
-    # The archived benchmark is one isolated window, so R5 keeps R4's decoder.
-    np.testing.assert_equal(
-        predictions[releases.SECTIONAL.id], predictions[releases.ADAPTIVE.id]
-    )
+    # The benchmark is one isolated window. Both song planners use R4 here.
+    for release in (releases.SECTIONAL, releases.CALIBRATED):
+        np.testing.assert_equal(
+            predictions[release.id], predictions[releases.ADAPTIVE.id]
+        )
     return report
 
 

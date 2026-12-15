@@ -41,13 +41,21 @@
             </select>
           </label>
         </div>
-        <section id="whole-songs" hidden aria-labelledby="song-heading">
+        <section id="difficulty-scores" class="song-report" hidden aria-labelledby="difficulty-heading">
+          <h3 id="difficulty-heading">目标定数与成谱难度</h3>
+          <p id="difficulty-sample" class="explain"></p>
+          <div class="score-scroll" tabindex="0" role="region" aria-label="目标定数偏差">
+            <table id="difficulty-table" aria-label="各版本平均绝对误差与落点"></table>
+          </div>
+          <p class="explain">误差越小越接近目标。最难段取连续四小节，片段 AI 分统一按 8 星复评后校准。整谱 AI 直接读取导出的谱头。落点 F1 单独按原谱定数计算，越高越好。AI 评分不能代替玩家试打。</p>
+        </section>
+        <section id="whole-songs" class="song-report" hidden aria-labelledby="song-heading">
           <h3 id="song-heading">整曲乐段评测 · R4 复合跟拍与 R5</h3>
           <p id="song-sample" class="explain"></p>
           <div class="score-scroll" tabindex="0" role="region" aria-label="整曲乐段评分">
             <table id="song-table" aria-label="整曲乐段评分"></table>
           </div>
-          <p class="explain">起伏相关性按四小节平均打数和快打对计算，越接近 1 越好。减压段要求连续至少两小节明显低于本曲的常态。曲中空小节排除前后奏。以下短段评分中，R5 沿用 R4 复合跟拍。</p>
+          <p class="explain">起伏相关性按四小节平均打数和快打对计算，越接近 1 越好。减压段要求连续至少两小节明显低于本曲的常态。曲中空小节排除前后奏。以下短段评分中，R5、R6 沿用 R4 复合跟拍。</p>
         </section>
         <div id="comparison" hidden>
           <div class="compare-controls">
@@ -169,6 +177,7 @@
           </div>
           <p id="generation-details" hidden></p>
           <section id="arrangement" hidden aria-label="乐段分布">
+            <p class="hint" id="peak-summary" hidden></p>
             <div id="intensity" aria-hidden="true"></div>
             <details>
               <summary id="section-heading"></summary>

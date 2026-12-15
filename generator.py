@@ -152,6 +152,9 @@ class ChartGenerator:
             if result.get("sections") and result["hits"] != updated["hits"]:
                 cuts = [0, *(segment["last"] for segment in result["sections"])]
                 updated["sections"] = summary(cuts, chart, updated["bars"])
+                if updated.get("calibration"):
+                    updated["calibration"] = result["calibration"].copy()
+                    self._audio.measure_peak(chart, updated)
             return updated
         finally:
             self._lock.release()

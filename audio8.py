@@ -10,7 +10,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from . import sections
+from . import calibration, peak, sections
 from .accents import resize_notes
 from .audio_analysis import ANALYSIS_SAMPLE_RATE, AudioAnalysisError, decode_mono_pcm
 from .chart import BEATS_PER_MEASURE, ChartRequest, audio_difficulty_constant
@@ -171,12 +171,19 @@ class AudioEightModel:
             ASSETS / self.release.section_run / "sections.onnx", self.release.sections
         )
 
+    @cached_property
+    def _policy(self):
+        return calibration.load(
+            ASSETS / self.release.policy_run / "policy.json", self.release.policy
+        )
+
     def check_optional_files(self):
         """Detect a damaged optional bundle on startup without instantiating ONNX."""
         for folder, name, digest in (
             (self.release.extras, "palette.json", self.release.palette),
             (self.release.extras, "color_gru.onnx", self.release.gru),
             (self.release.section_run, "sections.onnx", self.release.sections),
+            (self.release.policy_run, "policy.json", self.release.policy),
         ):
             if digest:
                 data = (ASSETS / folder / name).read_bytes()
@@ -212,6 +219,8 @@ class AudioEightModel:
             raise ValueError("Audio8 配色自检失败")
         if self.release.sections:
             sections.predict(self._planner, np.zeros((17, 67), np.float32))
+        if self.release.policy:
+            calibration.choose(self._policy, np.zeros(10))
         if self.release.palette:
             table, gru = self._colors
             recolor(
@@ -297,27 +306,85 @@ class AudioEightModel:
                 contexts = np.zeros((1, n, 24), np.float32)
             yield Window(base, frames, scores, contexts)
 
-    def _plan_hits(self, windows, chart, cond, grids, options):
+    def _plan_hits(self, windows, chart, cond, grids, options, action):
         song = sections.describe(windows, chart, cond)
         eligible = song.valid & _grid_mask(song.scores.ravel(), grids, options).reshape(
             song.valid.shape
         )
-        scores, budgets, cuts = sections.arrange(self._planner, song, chart, eligible)
+        scores, budgets, cuts, gogo = sections.arrange(
+            self._planner, song, chart, eligible
+        )
         selected = np.zeros_like(eligible)
         for i, budget in enumerate(budgets):
             if i and selected[i - 1, -1]:
                 eligible[i, 0] = False
             selected[i, _select_hits(scores[i], eligible[i], budget)] = True
-        return selected.ravel(), cuts
+        plan = None
+        if self.release.policy:
+            target = audio_difficulty_constant(options.source_constant, chart.level)
+            state = calibration.describe(
+                chart,
+                target,
+                selected,
+                self._policy["anchors"],
+                cuts,
+                gogo,
+                song.repeat,
+            )
+            if state is not None:
+                if action is None:
+                    action = self._action(state)
+                plan = {
+                    "target": target,
+                    "action": action,
+                    "roles": state.roles,
+                    "base_hits": int(selected.sum()),
+                    "ideal_hits": state.ideal_hits,
+                }
+                selected = calibration.adjust(
+                    state, action, selected, eligible, scores, _select_hits
+                )
+                selected = calibration.add_bursts(
+                    state, chart, options, grids, selected, song, self._policy["bursts"]
+                )
+        return selected.ravel(), cuts, plan
+
+    def _action(self, state):
+        return calibration.choose(self._policy, state.context)
 
     def generate_features(
         self, mel, chart: ChartRequest, options: GenerationOptions
     ) -> dict:
         """Also used by the offline scorer with the frozen full-song feature cache."""
-        _, color, run = self._runtime
         seed = secrets.randbits(32) if options.seed == -1 else options.seed
-        rng = np.random.default_rng(seed)
         cond = self.condition(chart, options)
+        windows = self.windows(mel, chart, cond)
+        if self.release.sections and chart.measures > BARS:
+            windows = list(windows)
+        best = self._decode(windows, chart, options, seed, cond)
+        if "calibration" not in best or "peak" not in self._policy:
+            return best
+        # Only rescore the final colors at inference. The external judge and
+        # training dependencies are never needed by AstrBot.
+        self.measure_peak(chart, best)
+        attempts = 1
+        for action in calibration.alternatives(best["calibration"]):
+            candidate = self._decode(windows, chart, options, seed, cond, action)
+            self.measure_peak(chart, candidate)
+            attempts += 1
+            if calibration.cost(candidate) < calibration.cost(best):
+                best = candidate
+            if calibration.cost(best) < 0.15:
+                break
+        best["calibration"]["attempts"] = attempts
+        return best
+
+    def measure_peak(self, chart, result):
+        peak.annotate(chart, result, self._policy["peak"])
+
+    def _decode(self, windows, chart, options, seed, cond, action=None):
+        _, color, run = self._runtime
+        rng = np.random.default_rng(seed)
         grids = options.bar_subdivisions or (options.subdivision,) * chart.measures
         length = chart.beats * TICKS_PER_BEAT
         notes = ["0"] * length
@@ -325,11 +392,11 @@ class AudioEightModel:
         big_logits, onsets, hit_times = [], [], []
         history = np.zeros((1, HISTORY), dtype=np.int64)
         times = np.full((1, HISTORY), -MAX_GAP, dtype=np.int64)
-        windows = self.windows(mel, chart, cond)
         selected = None
         if self.release.sections and chart.measures > BARS:
-            windows = list(windows)
-            selected, cuts = self._plan_hits(windows, chart, cond, grids, options)
+            selected, cuts, plan = self._plan_hits(
+                windows, chart, cond, grids, options, action
+            )
         for base, frames, probabilities, contexts in windows:
             n = len(probabilities)
             eligible = frames[0, :n, CENTER_VALID] > 0
@@ -431,6 +498,8 @@ class AudioEightModel:
             )
         if self.release.sections:
             diagnostics["section_run"] = self.release.section_run
+            if selected is not None and plan:
+                diagnostics["calibration"] = plan
             diagnostics["sections"] = (
                 sections.summary(cuts, chart, bars) if selected is not None else []
             )

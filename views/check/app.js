@@ -93,7 +93,14 @@ function updateAudioVisibility() {
       : "原版采用固定配色。要调风格和温度，请切换模型版本。")
     : "未获取到 Audio8 版本，请到「模型版本」刷新。";
   if (version?.section_run && !catalog.warning) {
-    byId("audio-version").textContent += " R5 在超过 8 小节时按乐段安排疏密，建议使用整曲。";
+    byId("audio-version").textContent += version.policy_run
+      ? " R6 以最难的连续 4 小节为目标。超过 8 小节时生效，建议用整曲。"
+      : " R5 在超过 8 小节时按乐段安排疏密，建议使用整曲。";
+    const target = Number(form.elements.namedItem("chart.difficulty_constant")?.value);
+    const level = Number(form.elements.namedItem("chart.level")?.value);
+    if (version.policy_run && target >= 2 && Math.min(Math.floor(target), 10) !== level) {
+      byId("audio-version").textContent += " 当前谱头保留 " + level + " 星。外部 AI 回评会受星级影响。";
+    }
   }
 }
 
@@ -117,12 +124,24 @@ function renderSections(result) {
   const list = byId("section-list");
   graph.replaceChildren();
   list.replaceChildren();
+  const plan = result.calibration;
+  const note = byId("peak-summary");
+  note.hidden = !plan;
+  if (plan) {
+    note.textContent = "目标 " + plan.target + " · 最难段在第 " + plan.first + "–" + plan.last +
+      " 小节，局部估计 " + plan.peak.toFixed(2) + "，每秒 " + plan.peak_nps.toFixed(2) +
+      " 打。全谱 " + result.hits + " 打，平均每秒 " + plan.nps.toFixed(2) +
+      " 打。主歌和副歌均为推测，局部估计仅供试打参考。";
+  }
   for (const s of segments) {
     const range = s.first === s.last ? String(s.first) : s.first + "–" + s.last;
-    const value = s.hits ? "压力" + levels[s.pressure] + " · " + s.hits + " 打 · " + s.nps.toFixed(2) + " 打/秒 · " + s.fast_pairs + " 对快打"
+    const role = s.role === "chorus" ? "副歌候选 · " : s.role === "verse" ? "主歌候选 · " : "";
+    const value = s.hits ? role + "压力" + levels[s.pressure] + " · " + s.hits + " 打 · " + s.nps.toFixed(2) + " 打/秒 · " + s.fast_pairs + " 对快打"
       : "休止 " + s.seconds.toFixed(2) + " 秒";
-    list.append(node("li", range + " 小节 · " + value));
+    const highlight = plan && s.first <= plan.last && s.last >= plan.first;
+    list.append(node("li", range + " 小节 · " + value, highlight ? "peak" : ""));
     const bar = node("span", "", !s.hits ? "rest" : s.pressure);
+    if (highlight) bar.classList.add("peak");
     bar.style.flexGrow = String(s.seconds);
     bar.style.height = 100 * s.nps / peak + "%";
     bar.title = range + " 小节 · " + value;
@@ -151,6 +170,27 @@ function renderSongScores(report) {
   }
 }
 
+function renderDifficulty(report) {
+  byId("difficulty-scores").hidden = !report;
+  if (!report) return;
+  byId("difficulty-sample").textContent = report.charts + " 张原谱 × 11 档定数（4.5～11.1）" +
+    " · 每版生成 " + report.total + " 张谱 · 原谱时钟 · 固定 16 分";
+  const table = byId("difficulty-table");
+  table.replaceChildren();
+  const head = table.createTHead().insertRow();
+  for (const name of ["评测项目", "R2", "R5", "R6"]) head.append(node("th", name));
+  const body = table.createTBody();
+  for (const [key, label] of [["peak", "最难段估计误差 ↓"], ["clip_grade", "片段 AI 校准误差 ↓"],
+    ["v2", "整谱 AI v2 误差 ↓"], ["v3", "整谱 AI v3 误差 ↓"], ["placement", "原谱落点 F1 ↑"]]) {
+    const row = body.insertRow();
+    row.append(node("th", label));
+    for (const id of ["audio8-r2", "audio8-r5", "audio8-r6"]) {
+      const v = report.versions[id][key];
+      row.append(node("td", key === "placement" ? (100 * v).toFixed(2) + "%" : v.toFixed(3)));
+    }
+  }
+}
+
 function renderScores() {
   const data = byId("score-split").value === "test" ? catalog?.test_benchmark : catalog?.benchmark;
   const table = byId("score-table");
@@ -160,6 +200,7 @@ function renderScores() {
   note.textContent = "";
   renderComparison(catalog, data);
   renderSongScores(data?.sections);
+  renderDifficulty(data?.calibration);
   byId("score-details").hidden = !data?.versions;
   if (!data?.versions) {
     sample.textContent = "";
@@ -174,7 +215,7 @@ function renderScores() {
   sample.textContent = (data.split === "val" ? "验证集" : "测试集") + " · " + data.groups + " 组 · " +
     data.windows + " 个八小节片段 · 固定 " + data.grid + " 分网格 · " +
     styleNames[data.style] + " · 温度 " + data.temperature + " · 起始种子 " + data.seed +
-    (data.big_style ? " · R4、R5 大饼" + bigNames[data.big_style] : "");
+    (data.big_style ? " · R4～R6 大饼" + bigNames[data.big_style] : "");
   const header = table.createTHead().insertRow();
   header.append(node("th", "指标"));
   for (const item of catalog.versions) {
@@ -267,7 +308,8 @@ function showModels(data) {
     const details = node("details", "");
     details.append(node("summary", "训练批次与 SHA-256"), node("code", item.run));
     if (item.section_run) details.append(node("code", "乐段 " + item.section_run));
-    const names = { placement: "落点", color: "音符", palette: "统计", gru: "GRU", sections: "乐段" };
+    if (item.policy_run) details.append(node("code", "定数 " + item.policy_run));
+    const names = { placement: "落点", color: "音符", palette: "统计", gru: "GRU", sections: "乐段", policy: "定数" };
     for (const [key, hash] of Object.entries(item.hashes)) {
       if (hash) details.append(node("code", names[key] + " " + hash));
     }

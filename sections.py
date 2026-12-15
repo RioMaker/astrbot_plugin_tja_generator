@@ -194,7 +194,7 @@ def arrange(session, song, chart, eligible):
     budgets[silent] = 0
     if not budgets.any() and np.any(available[~song.silent] > 0.5):
         budgets[np.argmax(np.where(song.silent, 0, available))] = 1
-    return scores, budgets, cuts
+    return scores, budgets, cuts, gogo
 
 
 def summary(cuts, chart, bars):

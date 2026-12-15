@@ -1,0 +1,163 @@
+{
+  "run": "20261215-160436-audio8-r6",
+  "source": "20261215-160027-feedback",
+  "seed": 20261215,
+  "width": 32,
+  "lr": 0.008,
+  "epochs": 180,
+  "objective": "peak MAE (60% local, 40% recalibrated v2 clip) + relative density/count errors (45/55%)",
+  "peak": {
+    "run": "20261215-155849-peak",
+    "manifests": {
+      "dataset": "dd8334a30bc3417d12e216f2e71917bf2b63663daf8da3814fcc0907abed68d2",
+      "labels": "74be8975e1fe0a0b04ade6a77bc738d66a80057f9c01159908ee1b49a3a30fbd",
+      "audio": "9d221187796a4d427f649b5c69fdfe30a288c27aa49140510677d6e2fd9a64d3"
+    },
+    "judge": "14aa800b2131398af90f80cef227567ebc6dc256f3fc050e22ebef3813e71f79",
+    "feature_order": [
+      "nps",
+      "fast",
+      "switch",
+      "speed",
+      "one_second",
+      "two_seconds",
+      "chain",
+      "log_nps",
+      "log_switch",
+      "log_one",
+      "log_two"
+    ],
+    "bars": 4,
+    "level": 8,
+    "splits": {
+      "train": {
+        "groups": 869,
+        "charts": 1004,
+        "local_mae": 0.4886981076963921,
+        "reward_mae": 0.4652616468200674,
+        "raw_clip_mae": 1.0171393426294821,
+        "peak_corr": 0.8900811679059888
+      },
+      "val": {
+        "groups": 97,
+        "charts": 115,
+        "local_mae": 0.48197079518766084,
+        "reward_mae": 0.48930689677146016,
+        "raw_clip_mae": 1.12844,
+        "peak_corr": 0.9056236645086547
+      }
+    },
+    "weights": [
+      -0.5149555051495341,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      2.2288330122371347,
+      1.1140479789490587,
+      1.2039762339973947,
+      0.0
+    ],
+    "reward_weights": [
+      -8.892124843584144,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.05239471603838114,
+      0.0,
+      0.0,
+      0.9389573094278266,
+      1.0115019848515037,
+      0.0,
+      0.0,
+      1.6006324749636682
+    ]
+  },
+  "selection": "highest validation reward, earliest tie",
+  "splits": {
+    "train": {
+      "split": "train",
+      "charts": 1004,
+      "groups": 869,
+      "sha256": "01a5e864b914a63688a2c53a01b33b27e27ef830d8d69adca39b6dd11f60fe38"
+    },
+    "val": {
+      "split": "val",
+      "charts": 115,
+      "groups": 97,
+      "sha256": "9c6fc1dfe4f0674ef46d97609a5fe87afb194c8c8534eb0cf16f6ec7871bd8d9"
+    }
+  },
+  "source_config_sha256": "dd7db5187593db943724636eb62aaa2f476999dbfe3069b9c50f5e8d09687b63",
+  "trainer_sha256": "f132d1989905d2c265d4d5b4a39008ba6ee01b3d290bc8322943f9d37e895e56",
+  "decoder_sha256": "bea57ebd84ae21d01e1198aafaf0e630c7e4717ea866f73ba5af13e52c4bbcac",
+  "selected": {
+    "epoch": 70,
+    "entropy": 0.03961111111111111,
+    "train": {
+      "reward": -0.40804929776048815,
+      "mae": 0.3427150398406375,
+      "bias": -0.09744930278884463,
+      "baseline_mae": 0.9089746015936255,
+      "baseline_bias": -0.7488040836653388,
+      "actions": [
+        12,
+        0,
+        0,
+        176,
+        192,
+        269,
+        144,
+        128,
+        83
+      ]
+    },
+    "val": {
+      "reward": -0.4256231887698238,
+      "mae": 0.3689573913043478,
+      "bias": -0.09389130434782608,
+      "baseline_mae": 0.8647895652173915,
+      "baseline_bias": -0.6708626086956523,
+      "actions": [
+        2,
+        0,
+        0,
+        21,
+        28,
+        24,
+        16,
+        14,
+        10
+      ]
+    }
+  },
+  "sha256": "8186c5a08938a6271ffca7486f812d1927c2bc17438d0219e47d975539985372",
+  "base": {
+    "id": "audio8-r5",
+    "name": "R5 · 乐段",
+    "date": "2026-12-15",
+    "description": "试用版。结合前后乐句与重复段分配打数、快打和留白，沿用 R4 复合配色与跟拍。8 小节及以内沿用 R4。",
+    "run": "20261212-152124-audio8",
+    "style_controls": true,
+    "adaptive": true,
+    "section_run": "20261215-114912-audio8-r5",
+    "policy_run": "",
+    "hashes": {
+      "placement": "ec1ee13a451f10c6ca306ae305db0a0c627b4a4a6ba67f3aa0e388282fc299b2",
+      "color": "56341e0ded3648cbd514cd7f474b2615a47308b410d288906bd0ceca0751712e",
+      "palette": "1cc4eea9f5b1ddc9995b1dda50fadc7fb6dce7123868009d79816c0f8b1f4ade",
+      "gru": "",
+      "sections": "f6e3a3bd840075e9aa412bcabdfc377adb8bdd7b713b4598a2e00b028e549fd5"
+    }
+  },
+  "judge_v2": "14aa800b2131398af90f80cef227567ebc6dc256f3fc050e22ebef3813e71f79",
+  "manifests": {
+    "dataset": "dd8334a30bc3417d12e216f2e71917bf2b63663daf8da3814fcc0907abed68d2",
+    "labels": "74be8975e1fe0a0b04ade6a77bc738d66a80057f9c01159908ee1b49a3a30fbd",
+    "audio": "9d221187796a4d427f649b5c69fdfe30a288c27aa49140510677d6e2fd9a64d3"
+  }
+}

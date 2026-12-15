@@ -132,15 +132,19 @@ fieldset { min-inline-size: 0; padding: 0; margin: 0; border: 0; }
 #intensity .mid { background: #de893f; }
 #intensity .high { background: #d74449; }
 #intensity .rest { background: var(--muted); }
+#intensity .peak { box-shadow: inset 0 3px var(--text, currentColor); }
+#section-list .peak { color: var(--accent); font-weight: 650; }
+#arrangement #peak-summary { margin: 0 0 .55rem; line-height: 1.55; }
 #section-heading { cursor: pointer; font-size: .85rem; }
 #section-list { max-height: 12rem; overflow: auto; font-size: .8rem; line-height: 1.8; list-style: none; padding: 0; margin: .5rem 0 0; }
 #arrangement .hint { margin-top: .5rem; }
-#whole-songs { border-bottom: 1px solid var(--border); padding-bottom: .9rem; margin-bottom: 1rem; }
-#whole-songs h3 { margin: .95rem 0 0; font-size: .96rem; }
-#song-table { width: 100%; font-size: .84rem; border-collapse: collapse; text-align: right; }
-#song-table th:first-child { text-align: left; }
-#song-table th, #song-table td { padding: .38rem .5rem; border-bottom: 1px solid var(--border); }
-#song-table thead { background: var(--surface); }
+.song-report { border-bottom: 1px solid var(--border); padding-bottom: .9rem; margin-bottom: 1rem; }
+.song-report h3 { margin: .95rem 0 0; font-size: .96rem; }
+.song-report table { width: 100%; font-size: .84rem; border-collapse: collapse; text-align: right; font-variant-numeric: tabular-nums; }
+.song-report th:first-child { text-align: left; }
+.song-report th, .song-report td { padding: .38rem .5rem; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.song-report thead { background: var(--surface); }
+#difficulty-table td:last-child { color: var(--accent); font-weight: 650; }
 pre {
   max-height: clamp(11rem, 35vh, 23rem); overflow: auto; padding: .95rem 1rem; border-radius: .65rem;
   background: #182337; color: #f4f7fd; white-space: pre-wrap; overflow-wrap: anywhere; counter-reset: lines;
@@ -197,6 +201,7 @@ dialog p { font-size: .9rem; color: var(--muted); margin: .8rem 0; }
 .series-3 { --series: light-dark(#dd7735, #ffab70); }
 .series-4 { --series: light-dark(#8e54cb, #bb94f8); }
 .series-5 { --series: light-dark(#bc416e, #f98db4); }
+.series-6 { --series: light-dark(#34752e, #a6d87c); }
 .baseline { --stripes: repeating-linear-gradient(-52deg, transparent 0 4px, #ffffff59 4px 5.5px); }
 #compare-versions label {
   display: inline-flex; align-items: center; gap: .42rem; cursor: pointer;
