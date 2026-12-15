@@ -1,0 +1,43 @@
+{
+  "run": "20261215-114912-audio8-r5",
+  "source": "20261212-152124-audio8",
+  "placement": "ec1ee13a451f10c6ca306ae305db0a0c627b4a4a6ba67f3aa0e388282fc299b2",
+  "manifests": {
+    "dataset": "dd8334a30bc3417d12e216f2e71917bf2b63663daf8da3814fcc0907abed68d2",
+    "labels": "74be8975e1fe0a0b04ade6a77bc738d66a80057f9c01159908ee1b49a3a30fbd",
+    "audio": "9d221187796a4d427f649b5c69fdfe30a288c27aa49140510677d6e2fd9a64d3"
+  },
+  "seed": 5105,
+  "epochs": 24,
+  "lr": 0.003,
+  "batch": 32,
+  "torch": "2.11.0+cpu",
+  "onnxruntime": "1.23.2",
+  "numpy": "2.2.4",
+  "selection": "minimum masked validation objective",
+  "train": {
+    "groups": 869,
+    "charts": 1004,
+    "bars": 71586,
+    "scored": 65002,
+    "empty": 1770,
+    "gogo": 22846,
+    "relief": 4024
+  },
+  "val": {
+    "groups": 97,
+    "charts": 115,
+    "bars": 8475,
+    "scored": 7626,
+    "empty": 215,
+    "gogo": 2546,
+    "relief": 493
+  },
+  "epoch": 10,
+  "validation_loss": 1.6405457258224487,
+  "parameters": 22885,
+  "inputs": 67,
+  "checked_charts": 115,
+  "max_error": 2.86102294921875e-06,
+  "sha256": "f6e3a3bd840075e9aa412bcabdfc377adb8bdd7b713b4598a2e00b028e549fd5"
+}

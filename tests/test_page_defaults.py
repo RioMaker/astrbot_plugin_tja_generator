@@ -44,6 +44,56 @@ class PageDefaultTests(unittest.IsolatedAsyncioTestCase):
     async def read(self):
         return (await self.plugin.settings())["settings"]
 
+    async def test_sectional_audio_length_is_per_request_and_r5_only(self):
+        from test_r4 import changing_rhythm
+
+        pcm, _ = changing_rhythm([150] * 56)
+        reference = "files/audio_files/track.wav"
+        path = self.data_dir / reference
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"sample")
+        settings = {
+            "input_mode": "audio",
+            "audio_files": [reference],
+            "chart": {"bpm": 150, "beats": 32, "offset": -0.2},
+            "model": {"subdivision": "16", "seed": 17},
+        }
+        payload = {"settings": settings, "fit_audio": True, "render_video": False}
+        self.assertEqual(
+            (await self.post(self.plugin.generate, payload))["status"], 400
+        )
+        self.plugin.model.switch("audio8-r5", "audio8-r2")
+        with patch.object(self.main, "decode_mono_pcm", return_value=(pcm, False)):
+            for clock in ("manual", "auto"):
+                settings["model"]["audio_timing"] = clock
+                with patch.object(
+                    self.main, "render_mp4", return_value=b"video"
+                ) as render:
+                    result = await self.post(
+                        self.plugin.generate, dict(payload, render_video=True)
+                    )
+                self.assertGreater(result["beats"], 48)
+                self.assertTrue(result["sections"])
+                chart = render.call_args.args[0]
+                self.assertEqual(len(chart.bar_pressures), chart.measures)
+                for section in result["sections"]:
+                    self.assertEqual(
+                        chart.bar_pressures[section["last"] - 1], section["pressure"]
+                    )
+            settings["chart"]["beats"] = 44
+            payload["fit_audio"] = False
+            report = await self.post(self.plugin.check, payload)
+            self.assertFalse(report["generation_error"])
+            self.assertEqual(
+                (await self.post(self.plugin.generate, payload))["beats"], 44
+            )
+            settings["chart"]["beats"] = 721
+            self.assertEqual(
+                (await self.post(self.plugin.generate, payload))["status"], 400
+            )
+        self.assertEqual(self.config, self.initial)
+        self.write.assert_not_called()
+
     async def test_specialist_is_separate_from_releases_and_page_defaults(self):
         catalog = await self.plugin.models()
         models = {m["code"]: m for m in catalog["specialists"]}

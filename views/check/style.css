@@ -91,6 +91,7 @@ fieldset { min-inline-size: 0; padding: 0; margin: 0; border: 0; }
 .file-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; }
 .file-controls button { color: var(--accent); }
 #audio-fields { gap: .6rem; }
+#fit-option { display: flex; gap: .4rem; align-items: center; font-size: .85rem; cursor: pointer; }
 #audio-version { order: 1; }
 .segments {
   display: flex; align-items: stretch; padding: .2rem; gap: .18rem; min-height: 2.5rem;
@@ -125,6 +126,21 @@ fieldset { min-inline-size: 0; padding: 0; margin: 0; border: 0; }
 .status { margin-top: .85rem; color: var(--muted); font-size: .83rem; overflow-wrap: anywhere; }
 .status[data-error] { color: var(--error); background: var(--error-bg); padding: .5rem .65rem; border-radius: .45rem; }
 #generation-details { color: var(--muted); font-size: .84rem; margin: -.3rem 0 .65rem; }
+#arrangement { padding: .7rem; border-radius: .55rem; background: var(--surface); margin-bottom: .75rem; }
+#intensity { display: flex; height: 3.15rem; align-items: end; gap: 1px; margin-bottom: .42rem; overflow: hidden; }
+#intensity span { flex-basis: 0; background: #16988b; min-height: 3px; border-radius: 2px; }
+#intensity .mid { background: #de893f; }
+#intensity .high { background: #d74449; }
+#intensity .rest { background: var(--muted); }
+#section-heading { cursor: pointer; font-size: .85rem; }
+#section-list { max-height: 12rem; overflow: auto; font-size: .8rem; line-height: 1.8; list-style: none; padding: 0; margin: .5rem 0 0; }
+#arrangement .hint { margin-top: .5rem; }
+#whole-songs { border-bottom: 1px solid var(--border); padding-bottom: .9rem; margin-bottom: 1rem; }
+#whole-songs h3 { margin: .95rem 0 0; font-size: .96rem; }
+#song-table { width: 100%; font-size: .84rem; border-collapse: collapse; text-align: right; }
+#song-table th:first-child { text-align: left; }
+#song-table th, #song-table td { padding: .38rem .5rem; border-bottom: 1px solid var(--border); }
+#song-table thead { background: var(--surface); }
 pre {
   max-height: clamp(11rem, 35vh, 23rem); overflow: auto; padding: .95rem 1rem; border-radius: .65rem;
   background: #182337; color: #f4f7fd; white-space: pre-wrap; overflow-wrap: anywhere; counter-reset: lines;
@@ -180,6 +196,7 @@ dialog p { font-size: .9rem; color: var(--muted); margin: .8rem 0; }
 .series-2 { --series: light-dark(#345ada, #7295ff); }
 .series-3 { --series: light-dark(#dd7735, #ffab70); }
 .series-4 { --series: light-dark(#8e54cb, #bb94f8); }
+.series-5 { --series: light-dark(#bc416e, #f98db4); }
 .baseline { --stripes: repeating-linear-gradient(-52deg, transparent 0 4px, #ffffff59 4px 5.5px); }
 #compare-versions label {
   display: inline-flex; align-items: center; gap: .42rem; cursor: pointer;

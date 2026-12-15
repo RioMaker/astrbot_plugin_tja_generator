@@ -5,7 +5,7 @@ from base64 import b64encode
 from collections.abc import Mapping
 from contextlib import nullcontext
 from dataclasses import replace
-from math import isfinite
+from math import ceil, isfinite
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -59,6 +59,7 @@ from .first8 import GenerationOptions
 from .generation_limits import GenerationLimits, Limits, run_worker
 from .generator import ChartGenerator, InferenceBusyError
 from .page_config import apply_page_settings, page_defaults, visible_schema
+from .sections import bar_pressures
 from .song_source import SongAudio, fetch_song
 from .specialists import specialist_for
 from .video import VideoRenderError, render_mp4
@@ -385,7 +386,7 @@ class TjaGenerator(Star):
             )
         generation_error = ""
         try:
-            GenerationOptions.from_config(config, chart, parameters=parameters)
+            self._page_options(config, chart, parameters, self.model.audio_release)
         except ChartConfigError as exc:
             generation_error = str(exc)
         return json_response(
@@ -415,21 +416,40 @@ class TjaGenerator(Star):
             },
         )
 
+    @staticmethod
+    def _page_options(config, chart, parameters, release):
+        extended = chart.mode == "audio" and bool(release.sections)
+        fit = parameters.get("fit_audio", False)
+        if type(fit) is not bool or (fit and not extended):
+            raise ChartConfigError("按音频长度取拍数仅用于 R5 音频配谱。")
+        if extended and not fit and chart.beats > MAX_AUDIO_BEATS:
+            raise ChartConfigError(f"R5 音频配谱最多支持 {MAX_AUDIO_BEATS} 拍。")
+        return GenerationOptions.from_config(
+            config, chart, parameters=parameters, allow_extended=extended
+        )
+
     def _prepare_page_request(
         self, config: Mapping, chart: ChartRequest, parameters: Mapping
     ) -> tuple[ChartRequest, GenerationOptions]:
-        options = GenerationOptions.from_config(config, chart, parameters=parameters)
+        release = self.model.audio_release
+        options = self._page_options(config, chart, parameters, release)
         options = replace(options, specialist=parameters.get("specialist"))
         if chart.mode != "audio" or chart.audio_path is None:
             return chart, options
-        release = self.model.audio_release
         options = replace(options, expected_version=release.id)
+        fit = parameters.get("fit_audio", False)
         follow = (
             release.adaptive and config.get("model", {}).get("audio_timing") == "auto"
         )
-        if not options.auto_sections and not follow:
+        if not options.auto_sections and not follow and not fit:
             return chart, options
         pcm, truncated = decode_mono_pcm(chart.audio_path)
+        beats = chart.beats
+        if fit and not follow:
+            duration = len(pcm) / ANALYSIS_SAMPLE_RATE + chart.offset
+            if not 0 < duration <= MAX_AUDIO_BEATS * 60 / chart.bpm:
+                raise ChartConfigError("音频可用时长超出范围，请检查 BPM 和偏移。")
+            beats = min(MAX_AUDIO_BEATS, ceil(duration * chart.bpm / 60))
         analysis = analyze_pcm(
             pcm,
             ANALYSIS_SAMPLE_RATE,
@@ -437,13 +457,14 @@ class TjaGenerator(Star):
             default_bpm=chart.bpm,
             follow_tempo=follow,
             difficulty_constant=options.source_constant,
-            fixed_beats=chart.beats,
+            fixed_beats=None if fit and follow else beats,
             fixed_offset=None if follow else chart.offset,
             truncated=truncated,
         )
-        if follow:
+        if follow or fit:
             chart = replace(
                 chart,
+                beats=analysis.beats,
                 bpm=analysis.bpm,
                 offset=analysis.offset,
                 bar_bpms=analysis.bar_bpms,
@@ -524,7 +545,7 @@ class TjaGenerator(Star):
                     show_title=bool(chart.title and chart.title != default_title),
                     difficulty_constant=options.source_constant,
                     pressure=options.pressure,
-                    bar_pressures=options.bar_pressures,
+                    bar_pressures=bar_pressures(result, options.bar_pressures),
                 )
                 video = await run_worker(render_mp4, render_chart, bars)
                 result["video_mp4"] = b64encode(video).decode("ascii")
@@ -594,7 +615,7 @@ class TjaGenerator(Star):
         if spec.big_style is not None:
             if not release.adaptive:
                 raise ChartConfigError(
-                    "大饼风格仅适用于 Audio8 R4。请先切换版本或去掉大饼参数。"
+                    "大饼风格仅适用于 Audio8 R4、R5。请先切换版本或去掉大饼参数。"
                 )
             model_cfg["audio_big"] = spec.big_style
         raw_default_bpm = chart_cfg.get("bpm", 160.0)
@@ -766,6 +787,7 @@ class TjaGenerator(Star):
             model_run=result["model"],
             model_version=result.get("model_version", ""),
             hit_scrolls=tuple(result.get("hit_scrolls", ())),
+            bar_pressures=bar_pressures(result, chart.bar_pressures),
         )
         payload = await run_worker(
             render_mp4, render_chart, result["bars"], for_chat=True

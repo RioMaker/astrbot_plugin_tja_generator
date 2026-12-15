@@ -41,6 +41,14 @@
             </select>
           </label>
         </div>
+        <section id="whole-songs" hidden aria-labelledby="song-heading">
+          <h3 id="song-heading">整曲乐段评测 · R4 复合跟拍与 R5</h3>
+          <p id="song-sample" class="explain"></p>
+          <div class="score-scroll" tabindex="0" role="region" aria-label="整曲乐段评分">
+            <table id="song-table" aria-label="整曲乐段评分"></table>
+          </div>
+          <p class="explain">起伏相关性按四小节平均打数和快打对计算，越接近 1 越好。减压段要求连续至少两小节明显低于本曲的常态。曲中空小节排除前后奏。以下短段评分中，R5 沿用 R4 复合跟拍。</p>
+        </section>
         <div id="comparison" hidden>
           <div class="compare-controls">
             <label>基准<select id="compare-base"></select></label>
@@ -74,7 +82,7 @@
           <span id="active-release">读取 Audio8 版本中…</span>
           <button id="refresh-models" type="button">刷新</button>
         </div>
-        <p class="explain">选择后会影响管理面板和 QQ 引用音频的后续生成。纯参数模式继续使用 First8。</p>
+        <p class="explain">选择后会影响管理面板、QQ 引用音频和按歌名配谱。纯参数模式继续使用 First8。</p>
         <p id="model-status" class="status" role="status" aria-live="polite" hidden></p>
         <div id="release-list" class="release-list"></div>
         <div id="confirm-switch" hidden>
@@ -112,6 +120,7 @@
             </div>
             <div id="audio-fields" class="fields" hidden>
               <p id="audio-version" class="hint"></p>
+              <label id="fit-option" hidden><input type="checkbox" id="fit-audio" checked> 按音频长度取拍数（本次，最多 180 秒）</label>
             </div>
           </div>
           <div id="timing-fields" class="fields"></div>
@@ -159,9 +168,17 @@
             <span id="preview-kind">空白模板</span>
           </div>
           <p id="generation-details" hidden></p>
+          <section id="arrangement" hidden aria-label="乐段分布">
+            <div id="intensity" aria-hidden="true"></div>
+            <details>
+              <summary id="section-heading"></summary>
+              <p class="hint">宽度表示时长，高度表示每秒打数。青、橙、红表示本曲相对压力，灰线为休止。快打对按小节内相邻两打相隔十六分或更近统计。</p>
+              <ol id="section-list"></ol>
+            </details>
+          </section>
           <div id="size-compare" hidden>
             <label><input type="checkbox" id="size-before"> 查看调整前</label>
-              <span class="hint">黄色标出大小变化。仅切换文字预览，视频和下载保留 R4 结果。</span>
+              <span class="hint">黄色标出大小变化。仅切换文字预览，视频和下载保留调整结果。</span>
           </div>
           <div id="video-result" hidden>
             <video id="video-preview" aria-label="谱面视频预览" controls playsinline preload="metadata"></video>

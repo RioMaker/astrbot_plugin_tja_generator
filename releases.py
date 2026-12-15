@@ -25,6 +25,8 @@ class AudioRelease:
     gru: str = ""
     extras: str = ""
     adaptive: bool = False
+    section_run: str = ""
+    sections: str = ""
 
     def load(self, root: Path):
         directory = root / self.directory
@@ -59,11 +61,13 @@ class AudioRelease:
             "run": self.run,
             "style_controls": bool(self.palette),
             "adaptive": self.adaptive,
+            "section_run": self.section_run,
             "hashes": {
                 "placement": self.placement,
                 "color": self.color,
                 "palette": self.palette,
                 "gru": self.gru,
+                **({"sections": self.sections} if self.sections else {}),
             },
         }
 
@@ -114,7 +118,18 @@ ADAPTIVE_GRU = replace(
     description="沿用 R3 的 GRU 配色，提供相同的 R4 大饼调整与跟拍功能。当前使用 R3 时建议选此项。",
     adaptive=True,
 )
-RELEASES = {r.id: r for r in (STABLE, EXPERIMENTAL, ADAPTIVE, ADAPTIVE_GRU, LEGACY)}
+SECTIONAL = replace(
+    ADAPTIVE,
+    id="audio8-r5",
+    name="R5 · 乐段",
+    date="2026-12-15",
+    description="试用版。结合前后乐句与重复段分配打数、快打和留白，沿用 R4 复合配色与跟拍。8 小节及以内沿用 R4。",
+    section_run="20261215-114912-audio8-r5",
+    sections="f6e3a3bd840075e9aa412bcabdfc377adb8bdd7b713b4598a2e00b028e549fd5",
+)
+RELEASES = {
+    r.id: r for r in (STABLE, EXPERIMENTAL, ADAPTIVE, ADAPTIVE_GRU, SECTIONAL, LEGACY)
+}
 SCORES = MODEL_DIR / "audio8" / "scores.json"
 TEST_SCORES = MODEL_DIR / "audio8" / "scores-test.json"
 TIMING_SCORES = MODEL_DIR / "audio8" / "timing.json"
@@ -166,6 +181,38 @@ def timing_report(*, test=False):
         return None
 
 
+def section_report(*, test=False):
+    """The eight-bar benchmark cannot demonstrate whole-song planning."""
+    split = "test" if test else "val"
+    path = MODEL_DIR / "audio8" / SECTIONAL.section_run / f"{split}.json"
+    try:
+        data = json.loads(path.read_bytes())
+        if data["split"] != split or data["clock"] != "reference":
+            return None
+        result = {k: data[k] for k in ("groups", "charts", "bars")}
+        if not all(type(n) is int and 0 < n < 1_000_000 for n in result.values()):
+            return None
+        result["versions"] = {}
+        for release in (ADAPTIVE, SECTIONAL):
+            entry = data["versions"][release.id]
+            if entry["hashes"] != release.describe()["hashes"]:
+                return None
+            values = {
+                "pressure": entry["pressure_correlation"],
+                "relief": entry["relief"]["f1"],
+                "placement": entry["placement"]["f1"],
+                "empty": entry["interior_empty"]["f1"],
+            }
+            if any(
+                type(v) not in (int, float) or not 0 <= v <= 1 for v in values.values()
+            ):
+                return None
+            result["versions"][release.id] = values
+        return result
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def score_report(*, test=False):
     """A missing scorecard must not disable switching or label a new graph with old scores."""
     try:
@@ -186,6 +233,7 @@ def score_report(*, test=False):
             )
         }
         data["timing"] = timing_report(test=test)
+        data["sections"] = section_report(test=test)
         return data
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None

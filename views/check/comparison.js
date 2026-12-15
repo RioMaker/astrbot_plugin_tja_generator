@@ -30,6 +30,10 @@ function element(tag, className, text = "") {
 }
 
 function matchingPeer(current, versions) {
+  if (current.section_run) {
+    const parent = versions.find(v => v.adaptive && !v.section_run && v.hashes.gru === current.hashes.gru);
+    if (parent) return parent;
+  }
   // Prefer the same color model so changes in size and timing stand out.
   return versions.find((v) => v.adaptive !== current.adaptive &&
     v.hashes.palette === current.hashes.palette && v.hashes.gru === current.hashes.gru)
@@ -137,7 +141,7 @@ export function renderComparison(catalog, data) {
   // Assign colors before filtering so a missing score never shifts another version's color.
   available = [...(catalog?.versions ?? [])]
     .sort((a, b) => a.id.localeCompare(b.id, "en", { numeric: true }))
-    .map((version, i) => ({ ...version, series: "series-" + (i % 5) }))
+    .map((version, i) => ({ ...version, series: "series-" + (i % 6) }))
     .filter((v) => data?.versions?.[v.id]);
   const empty = byId("comparison-empty");
   byId("comparison").hidden = available.length < 2;

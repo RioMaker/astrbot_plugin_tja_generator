@@ -11,6 +11,7 @@ from .audio8 import AudioEightModel
 from .chart import ChartConfigError, ChartRequest, audio_difficulty_constant
 from .first8 import FirstEightModel, GenerationOptions
 from .releases import LEGACY, RELEASES, STABLE, score_report
+from .sections import summary
 from .specialists import SPECIALISTS, specialist_catalog, specialist_for
 
 
@@ -26,10 +27,10 @@ class ChartGenerator:
         self._file = None if data_dir is None else data_dir / "audio8-selection.json"
         self._audio, self._warning, self._pinned = self._restore()
         try:
-            self._audio.check_color_files()
+            self._audio.check_optional_files()
         except (OSError, ValueError):
             self._audio = AudioEightModel(LEGACY)
-            self._warning = "配色文件缺失或损坏，暂用 R1。请检查安装包后重新选择版本。"
+            self._warning = "模型文件缺失或损坏，暂用 R1。请检查安装包后重新选择版本。"
             self._pinned = False
 
     def _restore(self):
@@ -143,10 +144,14 @@ class ChartGenerator:
             result = model.generate(chart, options)
             if specialist is None:
                 return result
-            return specialist.apply(
+            updated = specialist.apply(
                 chart,
                 result,
                 audio_difficulty_constant(options.source_constant, chart.level),
             )
+            if result.get("sections") and result["hits"] != updated["hits"]:
+                cuts = [0, *(segment["last"] for segment in result["sections"])]
+                updated["sections"] = summary(cuts, chart, updated["bars"])
+            return updated
         finally:
             self._lock.release()

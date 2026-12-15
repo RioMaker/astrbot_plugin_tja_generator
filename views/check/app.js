@@ -60,6 +60,13 @@ function updateAudioVisibility() {
   const showControls = audio && version?.style_controls;
   const adaptive = audio && version?.adaptive;
   const follow = adaptive && form.elements.namedItem("model.audio_timing")?.value === "auto";
+  const extended = audio && Boolean(version?.section_run);
+  byId("fit-option").hidden = !extended;
+  const beats = form.querySelector('[data-setting="chart.beats"]');
+  if (beats) {
+    beats.hidden = extended && byId("fit-audio").checked;
+    beats.querySelector("small").textContent = extended ? "本次 1～720 拍，默认值最多 32 拍" : "生成 1～32 拍";
+  }
   for (const field of form.querySelectorAll('[data-setting="model.audio_big"], [data-setting="model.audio_timing"]')) {
     field.hidden = !adaptive;
   }
@@ -85,6 +92,9 @@ function updateAudioVisibility() {
       ? "请按音乐填写 BPM 和偏移。固定种子后，可比较不同配色。"
       : "原版采用固定配色。要调风格和温度，请切换模型版本。")
     : "未获取到 Audio8 版本，请到「模型版本」刷新。";
+  if (version?.section_run && !catalog.warning) {
+    byId("audio-version").textContent += " R5 在超过 8 小节时按乐段安排疏密，建议使用整曲。";
+  }
 }
 
 function node(tag, value, cls) {
@@ -92,6 +102,53 @@ function node(tag, value, cls) {
   element.textContent = value;
   if (cls) element.className = cls;
   return element;
+}
+
+function renderSections(result) {
+  const segments = result?.sections;
+  const box = byId("arrangement");
+  box.hidden = !segments?.length;
+  if (box.hidden) return;
+  const peak = Math.max(...segments.map(s => s.nps));
+  const levels = { low: "低", mid: "中", high: "高" };
+  const rests = segments.reduce((n, s) => n + (s.hits ? 0 : s.last - s.first + 1), 0);
+  byId("section-heading").textContent = "乐段分布 · " + segments.length + " 段 · 休止 " + rests + " 小节";
+  const graph = byId("intensity");
+  const list = byId("section-list");
+  graph.replaceChildren();
+  list.replaceChildren();
+  for (const s of segments) {
+    const range = s.first === s.last ? String(s.first) : s.first + "–" + s.last;
+    const value = s.hits ? "压力" + levels[s.pressure] + " · " + s.hits + " 打 · " + s.nps.toFixed(2) + " 打/秒 · " + s.fast_pairs + " 对快打"
+      : "休止 " + s.seconds.toFixed(2) + " 秒";
+    list.append(node("li", range + " 小节 · " + value));
+    const bar = node("span", "", !s.hits ? "rest" : s.pressure);
+    bar.style.flexGrow = String(s.seconds);
+    bar.style.height = 100 * s.nps / peak + "%";
+    bar.title = range + " 小节 · " + value;
+    graph.append(bar);
+  }
+}
+
+function renderSongScores(report) {
+  byId("whole-songs").hidden = !report;
+  if (!report) return;
+  byId("song-sample").textContent = report.groups + " 个歌曲组 · " + report.charts + " 张谱 · " +
+    report.bars.toLocaleString() + " 个有效小节 · 原谱时钟 · 固定 16 分";
+  const table = byId("song-table");
+  table.replaceChildren();
+  const head = table.createTHead().insertRow();
+  for (const name of ["整曲指标 ↑", "R4 复合", "R5 乐段"]) head.append(node("th", name));
+  const body = table.createTBody();
+  for (const [key, label] of [["pressure", "起伏相关性"], ["relief", "减压段 F1"],
+    ["empty", "曲中空小节 F1"], ["placement", "整体落点 F1"]]) {
+    const row = body.insertRow();
+    row.append(node("th", label));
+    for (const id of ["audio8-r4", "audio8-r5"]) {
+      const v = report.versions[id][key];
+      row.append(node("td", key === "pressure" ? v.toFixed(3) : (100 * v).toFixed(2) + "%"));
+    }
+  }
 }
 
 function renderScores() {
@@ -102,6 +159,7 @@ function renderScores() {
   table.replaceChildren();
   note.textContent = "";
   renderComparison(catalog, data);
+  renderSongScores(data?.sections);
   byId("score-details").hidden = !data?.versions;
   if (!data?.versions) {
     sample.textContent = "";
@@ -116,7 +174,7 @@ function renderScores() {
   sample.textContent = (data.split === "val" ? "验证集" : "测试集") + " · " + data.groups + " 组 · " +
     data.windows + " 个八小节片段 · 固定 " + data.grid + " 分网格 · " +
     styleNames[data.style] + " · 温度 " + data.temperature + " · 起始种子 " + data.seed +
-    (data.big_style ? " · R4 大饼" + bigNames[data.big_style] : "");
+    (data.big_style ? " · R4、R5 大饼" + bigNames[data.big_style] : "");
   const header = table.createTHead().insertRow();
   header.append(node("th", "指标"));
   for (const item of catalog.versions) {
@@ -208,7 +266,8 @@ function showModels(data) {
       (data.default === item.id ? " · 默认版本" : "") + " · " + item.id));
     const details = node("details", "");
     details.append(node("summary", "训练批次与 SHA-256"), node("code", item.run));
-    const names = { placement: "落点", color: "音符", palette: "统计", gru: "GRU" };
+    if (item.section_run) details.append(node("code", "乐段 " + item.section_run));
+    const names = { placement: "落点", color: "音符", palette: "统计", gru: "GRU", sections: "乐段" };
     for (const [key, hash] of Object.entries(item.hashes)) {
       if (hash) details.append(node("code", names[key] + " " + hash));
     }
@@ -330,7 +389,7 @@ function currentSettings() {
 
 function updateSummary(values = currentSettings()) {
   const { bpm, beats } = values.chart;
-  byId("duration").textContent = values.model.audio_timing === "auto"
+  byId("duration").textContent = values.model.audio_timing === "auto" || !byId("fit-option").hidden && byId("fit-audio").checked
     ? "生成时计算时长" : bpm > 0 && Number.isInteger(beats) && beats > 0
     ? Math.ceil(beats / 4) + " 小节  ·  " + Number((60 * beats / bpm).toFixed(2)) + " 秒"
     : "";
@@ -482,6 +541,7 @@ function previewTemplate(report) {
     return;
   }
   generated = null;
+  renderSections(null);
   downloadGeneratedButton.hidden = true;
   generationDetails.hidden = true;
   showVideo();
@@ -563,6 +623,7 @@ form.addEventListener("submit", async (event) => {
   const settings = currentSettings();
   await runAction(settings.render_video ? "正在生成谱面和 MP4…" : "正在生成谱面…", async () => {
     const payload = { settings };
+    if (!byId("fit-option").hidden && byId("fit-audio").checked) payload.fit_audio = true;
     if (specialist.value) payload.specialist = specialist.value;
     if (settings.input_mode === "audio" && catalog) payload.expected_version = catalog.active;
     generated = await bridge.apiPost("generate", payload);
@@ -576,6 +637,8 @@ form.addEventListener("submit", async (event) => {
       ? " · 蓝色下划线标出 " + generated.overtake_hits.length + " 处超车" : " · 本段无合适的超车位置";
     const colors = generated.color_style ? " · " + styleNames[generated.color_style] + " · 温度 " + generated.temperature : "";
     generationDetails.textContent = modelName + additions + overtakes + colors + " · " + generated.beats + " 拍 · " + generated.hits + " 打 · 种子 " + generated.seed;
+    renderSections(generated);
+    if (generated.sections?.length === 0) generationDetails.textContent += " · 短段沿用 R4 复合跟拍";
     if (generated.big_style) {
       const [lo, hi] = generated.bpm_range.map((v) => Number(v.toFixed(2)));
       const tempo = generated.bpm_changes ? lo + "～" + hi + " BPM · 变速 " + generated.bpm_changes + " 次" : lo + " BPM";

@@ -6,9 +6,11 @@ import hashlib
 import itertools
 import secrets
 from functools import cached_property
+from typing import NamedTuple
 
 import numpy as np
 
+from . import sections
 from .accents import resize_notes
 from .audio_analysis import ANALYSIS_SAMPLE_RATE, AudioAnalysisError, decode_mono_pcm
 from .chart import BEATS_PER_MEASURE, ChartRequest, audio_difficulty_constant
@@ -18,6 +20,7 @@ from .first8 import (
     MODEL_DIR,
     GenerationOptions,
     _compact_dense_bar,
+    load_cpu_session,
 )
 from .releases import LEGACY, AudioRelease
 
@@ -120,11 +123,14 @@ def _grid_mask(
     return mask
 
 
-def _select_hits(probabilities: np.ndarray, eligible: np.ndarray) -> list[int]:
+def _select_hits(
+    probabilities: np.ndarray, eligible: np.ndarray, budget=None
+) -> list[int]:
     """Round the predicted mass on the allowed grid, then take the best locations."""
     candidates = np.flatnonzero(eligible)
     scores = probabilities[candidates]
-    budget = round(float(scores.sum()))
+    if budget is None:
+        budget = round(float(scores.sum()))
     if budget <= 0:
         return []
     blocked = np.zeros_like(eligible)
@@ -140,6 +146,13 @@ def _select_hits(probabilities: np.ndarray, eligible: np.ndarray) -> list[int]:
     return sorted(hits)
 
 
+class Window(NamedTuple):
+    start: int
+    frames: np.ndarray
+    scores: np.ndarray
+    contexts: np.ndarray
+
+
 class AudioEightModel:
     def __init__(self, release: AudioRelease = LEGACY):
         self.release = release
@@ -152,16 +165,23 @@ class AudioEightModel:
     def _colors(self):
         return self.release.load_colors(ASSETS)
 
-    def check_color_files(self):
+    @cached_property
+    def _planner(self):
+        return load_cpu_session(
+            ASSETS / self.release.section_run / "sections.onnx", self.release.sections
+        )
+
+    def check_optional_files(self):
         """Detect a damaged optional bundle on startup without instantiating ONNX."""
-        for name, digest in (
-            ("palette.json", self.release.palette),
-            ("color_gru.onnx", self.release.gru),
+        for folder, name, digest in (
+            (self.release.extras, "palette.json", self.release.palette),
+            (self.release.extras, "color_gru.onnx", self.release.gru),
+            (self.release.section_run, "sections.onnx", self.release.sections),
         ):
             if digest:
-                data = (ASSETS / self.release.extras / name).read_bytes()
+                data = (ASSETS / folder / name).read_bytes()
                 if hashlib.sha256(data).hexdigest() != digest:
-                    raise ValueError("Audio8 配色文件校验失败")
+                    raise ValueError(f"Audio8 模型文件校验失败 {name}")
 
     def verify(self):
         """Run real graph calls before switching a live instance."""
@@ -190,6 +210,8 @@ class AudioEightModel:
         )
         if attr.shape != (1, 2) or not np.isfinite(attr).all():
             raise ValueError("Audio8 配色自检失败")
+        if self.release.sections:
+            sections.predict(self._planner, np.zeros((17, 67), np.float32))
         if self.release.palette:
             table, gru = self._colors
             recolor(
@@ -226,15 +248,10 @@ class AudioEightModel:
         mel = features(pcm)
         return self.generate_features(mel, chart, options)
 
-    def generate_features(
-        self, mel, chart: ChartRequest, options: GenerationOptions
-    ) -> dict:
-        """Also used by the offline scorer with the frozen full-song feature cache."""
-        placement, color, run = self._runtime
-        seed = secrets.randbits(32) if options.seed == -1 else options.seed
-        rng = np.random.default_rng(seed)
+    @staticmethod
+    def condition(chart, options):
         constant = audio_difficulty_constant(options.source_constant, chart.level)
-        cond = np.array(
+        return np.array(
             [
                 [
                     (chart.bpm - 180) / 60,
@@ -244,14 +261,11 @@ class AudioEightModel:
             ],
             dtype=np.float32,
         )
-        grids = options.bar_subdivisions or (options.subdivision,) * chart.measures
+
+    def windows(self, mel, chart, cond):
+        placement = self._runtime[0]
         length = chart.beats * TICKS_PER_BEAT
-        notes = ["0"] * length
-        positions, vectors, random_draws = [], [], []
-        big_logits, onsets, hit_times = [], [], []
         variable = chart.bar_bpms and any(b != chart.bpm for b in chart.bar_bpms)
-        history = np.zeros((1, HISTORY), dtype=np.int64)
-        times = np.full((1, HISTORY), -MAX_GAP, dtype=np.int64)
         for base in range(0, length, TICKS):
             n = min(TICKS, length - base)
             start = base * 5.0 / chart.bpm - chart.offset
@@ -270,21 +284,65 @@ class AudioEightModel:
                 local_cond = cond.copy()
                 local_cond[0, 0] = (n * 5 / elapsed - 180) / 60
             frames = features_at_ticks(mel, start, chart.bpm, times=times_at_ticks)
+            if np.any(frames[0, :n, CENTER_VALID]):
+                logits, contexts = placement.run(
+                    None, {"frames": frames, "cond": local_cond}
+                )
+                scores = _sigmoid(logits[0, :n])
+            else:
+                scores = np.zeros(n, np.float32)
+                contexts = np.zeros((1, n, 24), np.float32)
+            yield Window(base, frames, scores, contexts)
+
+    def _plan_hits(self, windows, chart, cond, grids, options):
+        song = sections.describe(windows, chart, cond)
+        eligible = song.valid & _grid_mask(song.scores.ravel(), grids, options).reshape(
+            song.valid.shape
+        )
+        scores, budgets, cuts = sections.arrange(self._planner, song, chart, eligible)
+        selected = np.zeros_like(eligible)
+        for i, budget in enumerate(budgets):
+            if i and selected[i - 1, -1]:
+                eligible[i, 0] = False
+            selected[i, _select_hits(scores[i], eligible[i], budget)] = True
+        return selected.ravel(), cuts
+
+    def generate_features(
+        self, mel, chart: ChartRequest, options: GenerationOptions
+    ) -> dict:
+        """Also used by the offline scorer with the frozen full-song feature cache."""
+        _, color, run = self._runtime
+        seed = secrets.randbits(32) if options.seed == -1 else options.seed
+        rng = np.random.default_rng(seed)
+        cond = self.condition(chart, options)
+        grids = options.bar_subdivisions or (options.subdivision,) * chart.measures
+        length = chart.beats * TICKS_PER_BEAT
+        notes = ["0"] * length
+        positions, vectors, random_draws = [], [], []
+        big_logits, onsets, hit_times = [], [], []
+        history = np.zeros((1, HISTORY), dtype=np.int64)
+        times = np.full((1, HISTORY), -MAX_GAP, dtype=np.int64)
+        windows = self.windows(mel, chart, cond)
+        selected = None
+        if self.release.sections and chart.measures > BARS:
+            windows = list(windows)
+            selected, cuts = self._plan_hits(windows, chart, cond, grids, options)
+        for base, frames, probabilities, contexts in windows:
+            n = len(probabilities)
             eligible = frames[0, :n, CENTER_VALID] > 0
             if times[0, -1] == base - 1:
                 eligible[0] = False
             draws = rng.random((TICKS, 2))
             if not eligible.any():
                 continue
-            logits, contexts = placement.run(
-                None, {"frames": frames, "cond": local_cond}
-            )
-            probabilities = _sigmoid(logits[0, :n])
             bar = base // CELLS
-            eligible &= _grid_mask(
-                probabilities * eligible, grids[bar : bar + BARS], options
-            )
-            hits = _select_hits(probabilities, eligible)
+            if selected is None:
+                eligible &= _grid_mask(
+                    probabilities * eligible, grids[bar : bar + BARS], options
+                )
+                hits = _select_hits(probabilities, eligible)
+            else:
+                hits = np.flatnonzero(selected[base : base + n]).tolist()
             if self.release.adaptive and hits:
                 sampled = frames[0, hits].reshape(len(hits), 3, DIM + 1)
                 onsets.extend(sampled[:, :, MELS : MELS + 3].max(axis=1))
@@ -367,6 +425,11 @@ class AudioEightModel:
                 _compact_dense_bar(raw)
                 if options.bar_subdivisions
                 else raw[:: CELLS // options.subdivision]
+            )
+        if self.release.sections:
+            diagnostics["section_run"] = self.release.section_run
+            diagnostics["sections"] = (
+                sections.summary(cuts, chart, bars) if selected is not None else []
             )
         return {
             "tja": chart.render_tja(bars),

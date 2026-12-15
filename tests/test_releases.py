@@ -17,6 +17,7 @@ releases = import_module(f"{ROOT.name}.releases")
 coloring = import_module(f"{ROOT.name}.coloring")
 R1, R2, R3, R4 = "audio8-r1", "audio8-r2", "audio8-r3", "audio8-r4"
 R4_GRU = "audio8-r4-gru"
+R5 = "audio8-r5"
 
 
 class RegistryTests(unittest.TestCase):
@@ -30,18 +31,22 @@ class RegistryTests(unittest.TestCase):
     def test_can_pin_default_and_restore_a_previous_version(self):
         self.assertEqual(self.generator.catalog()["active"], R2)
         self.assertFalse(self.generator.catalog()["pinned"])
-        for version in (R2, R4, R3, R4_GRU, R3, R1, R2):
+        for version in (R2, R4, R3, R4_GRU, R5, R3, R1, R2):
             active = self.generator.catalog()["active"]
             result = self.generator.switch(version, active)
             self.assertTrue(result["pinned"])
             self.assertEqual(result["active"], version)
             self.generator = generator.ChartGenerator(self.path)
             self.assertEqual(result, self.generator.catalog())
-        self.assertEqual(set(result["benchmark"]["versions"]), {R1, R2, R3, R4, R4_GRU})
+        self.assertEqual(
+            set(result["benchmark"]["versions"]), {R1, R2, R3, R4, R4_GRU, R5}
+        )
         self.assertEqual(result["benchmark"]["temperature"], 0.75)
         self.assertEqual(result["test_benchmark"]["split"], "test")
         for report in (result["benchmark"], result["test_benchmark"]):
             scores = report["versions"]
+            self.assertEqual(scores[R5], scores[R4])
+            self.assertEqual(set(report["sections"]["versions"]), {R4, R5})
             self.assertEqual(
                 {v["common"] for v in scores.values()}, {scores[R1]["common"]}
             )
@@ -126,7 +131,7 @@ class RegistryTests(unittest.TestCase):
             self.assertIsNone(releases.score_report())
             releases.SCORES.write_text(json.dumps(payload), "utf-8")
             self.assertEqual(
-                set(releases.score_report()["versions"]), {R1, R2, R4, R4_GRU}
+                set(releases.score_report()["versions"]), {R1, R2, R4, R4_GRU, R5}
             )
             releases.SCORES.write_text("broken", "utf-8")
             self.assertEqual(self.generator.switch(R1, R2)["active"], R1)
@@ -181,7 +186,7 @@ class RegistryTests(unittest.TestCase):
     def test_gear_hints_match_published_test_scores(self):
         report = releases.score_report(test=True)
         hints = SCHEMA["model"]["items"]
-        for version in (R1, R2, R3, R4, R4_GRU):
+        for version in (R1, R2, R3, R4, R4_GRU, R5):
             scores = report["versions"][version]
             self.assertIn(f"{scores['color']:.2%}", hints["audio_style"]["hint"])
             self.assertIn(f"{scores['big_f1']:.2%}", hints["audio_big"]["hint"])

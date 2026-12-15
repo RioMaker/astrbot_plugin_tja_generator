@@ -1,0 +1,111 @@
+{
+  "split": "test",
+  "groups": 107,
+  "charts": 124,
+  "bars": 8143,
+  "interior_bars": 7993,
+  "manifests": {
+    "dataset": "dd8334a30bc3417d12e216f2e71917bf2b63663daf8da3814fcc0907abed68d2",
+    "labels": "74be8975e1fe0a0b04ade6a77bc738d66a80057f9c01159908ee1b49a3a30fbd",
+    "audio": "9d221187796a4d427f649b5c69fdfe30a288c27aa49140510677d6e2fd9a64d3"
+  },
+  "grid": 16,
+  "seed": 17,
+  "style": "balanced",
+  "temperature": 0.75,
+  "clock": "reference",
+  "r5_strictly_increasing_hits_7.5_8.5_9.5": 124,
+  "versions": {
+    "audio8-r4": {
+      "hashes": {
+        "placement": "ec1ee13a451f10c6ca306ae305db0a0c627b4a4a6ba67f3aa0e388282fc299b2",
+        "color": "56341e0ded3648cbd514cd7f474b2615a47308b410d288906bd0ceca0751712e",
+        "palette": "1cc4eea9f5b1ddc9995b1dda50fadc7fb6dce7123868009d79816c0f8b1f4ade",
+        "gru": ""
+      },
+      "hits_mae": 1.777969,
+      "fast_pairs_mae": 1.775513,
+      "four_bar_spans": 6591,
+      "phrase_hits_mae": 1.254514,
+      "phrase_pressure_mae": 1.82404,
+      "varying_charts": 124,
+      "pressure_correlation": 0.550171,
+      "placement": {
+        "reference": 63002,
+        "generated": 61522,
+        "common": 49818,
+        "f1": 0.800135
+      },
+      "interior_empty": {
+        "reference": 61,
+        "generated": 19,
+        "common": 9,
+        "f1": 0.225
+      },
+      "interior_empty_pairs": {
+        "reference": 4,
+        "generated": 0,
+        "common": 0,
+        "f1": 0.0
+      },
+      "relief": {
+        "reference": 462,
+        "generated": 352,
+        "common": 167,
+        "f1": 0.410319
+      },
+      "all_empty": {
+        "reference": 211,
+        "generated": 113,
+        "common": 103,
+        "f1": 0.635802
+      }
+    },
+    "audio8-r5": {
+      "hashes": {
+        "placement": "ec1ee13a451f10c6ca306ae305db0a0c627b4a4a6ba67f3aa0e388282fc299b2",
+        "color": "56341e0ded3648cbd514cd7f474b2615a47308b410d288906bd0ceca0751712e",
+        "palette": "1cc4eea9f5b1ddc9995b1dda50fadc7fb6dce7123868009d79816c0f8b1f4ade",
+        "gru": "",
+        "sections": "f6e3a3bd840075e9aa412bcabdfc377adb8bdd7b713b4598a2e00b028e549fd5"
+      },
+      "hits_mae": 1.627042,
+      "fast_pairs_mae": 1.647918,
+      "four_bar_spans": 6591,
+      "phrase_hits_mae": 1.155705,
+      "phrase_pressure_mae": 1.702606,
+      "varying_charts": 124,
+      "pressure_correlation": 0.582128,
+      "placement": {
+        "reference": 63002,
+        "generated": 62153,
+        "common": 49759,
+        "f1": 0.795158
+      },
+      "interior_empty": {
+        "reference": 61,
+        "generated": 27,
+        "common": 8,
+        "f1": 0.181818
+      },
+      "interior_empty_pairs": {
+        "reference": 4,
+        "generated": 7,
+        "common": 0,
+        "f1": 0.0
+      },
+      "relief": {
+        "reference": 462,
+        "generated": 440,
+        "common": 201,
+        "f1": 0.445676
+      },
+      "all_empty": {
+        "reference": 211,
+        "generated": 128,
+        "common": 109,
+        "f1": 0.643068
+      }
+    }
+  }
+}
