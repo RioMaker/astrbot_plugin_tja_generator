@@ -828,7 +828,7 @@ class TjaGenerator(Star):
 
     @filter.command("tja", alias={"TJA"})
     async def cmd_tja(self, event: AstrMessageEvent):
-        """发 /tja “歌名” 自动生成整首或片段，引用音频发 /tja 配谱，/tja <BPM> 生成练习谱。"""
+        """发 /tja 歌名 自动生成整首或片段，引用音频发 /tja 配谱，/tja <BPM> 生成练习谱。"""
         event.stop_event()
         raw_args = extract_command_args(getattr(event, "message_str", "") or "")
         if raw_args.casefold() in {"help", "帮助"} or (

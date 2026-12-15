@@ -81,18 +81,34 @@ _TITLE_ASSIGN = re.compile(
     r'(?:^|[\s\u3000])(?:title|tittle|标题)\s*[=:：]\s*(?:"([^"]+)"|\'([^\']+)\'|“([^”]+)”|([^\s\u3000]+))',
     re.IGNORECASE,
 )
-_BRACKET_GROUP = re.compile(r"(【[^】]*】|\[[^\]]*\]|（[^）]*）|\([^)]*\))")
+# Retain source positions so a multi-word title (including parentheses) can
+# be sliced verbatim while a note grid like 【16， 24】 stays a single token.
+_COMMAND_TOKEN = re.compile(
+    r"(【[^】]*】|\[[^\]]*\]|（[^）]*）|\([^)]*\))|[^\s【\[（(]+|[【\[（(]"
+)
 _NUMBER_TOKEN = re.compile(r"^\d+(?:\.\d+)?$")
 _HASH_LIKE_STEM = re.compile(r"^[0-9a-f_-]{16,}$", re.IGNORECASE)
 _SUPPORTED_NOTE_DIVISIONS = frozenset({4, 8, 12, 16, 24, 32, 48})
 _SONG_QUOTES = {'"': '"', "'": "'", "“": "”", "‘": "’"}
-_SONG_AUDIO_CONFLICT = "歌名和引用音频只能选一种。请取消引用，或去掉带引号的歌名。"
+_SONG_AUDIO_CONFLICT = "歌名和引用音频只能选一种。请取消引用，或去掉歌名。"
+_SONG_PREFIX = re.compile(r"^歌名[=＝:：]\s*")
+_AUDIO_STYLES = {
+    "偏体力": "stamina",
+    "体力": "stamina",
+    "均衡": "balanced",
+    "偏复合": "complex",
+    "复合": "complex",
+}
+_OPTION_NAME = re.compile(
+    r"(?:模型|model|大饼|温度|temp|temperature|bpm|星级?|定数|lv\.?|level|标题|title|tittle)[=＝:：]",
+    re.IGNORECASE,
+)
 
 SONG_HELP = (
     "按歌名制谱\n"
-    "· /tja “歌名” 默认整首，冷却中提示剩余时间并自动选段。\n"
-    "· /tja “歌名 歌手” 片段 9.5 里 可直接试看片段。\n"
-    '歌名放在最前面，用中英文引号包住。/tja 180 是练习谱，/tja "180" 是搜歌。'
+    "· /tja 千本桜 默认整首，冷却中提示剩余时间并自动选段。\n"
+    "· /tja 千本桜 黒うさP 片段 9.5 里 可直接试看片段。\n"
+    "歌名可含空格，参数放最后。/tja 180 生成练习谱，/tja 歌名=180 搜歌。"
 )
 
 MODEL_HELP = (
@@ -199,25 +215,53 @@ def _parse_division_list(inner: str) -> tuple[int, ...]:
     return tuple(sorted(set(divisions)))
 
 
+def _is_option(part: re.Match[str]) -> bool:
+    token = part[0]
+    if part[1]:
+        # Parenthesized album/artist information stays in the song query.
+        return not token[1:-1].strip() or bool(
+            re.fullmatch(r"[\d\s,，、/|.分音符]+", token[1:-1])
+        )
+    return bool(
+        token == "片段"
+        or token.lower() in _ONI_KEYWORDS | _EDIT_KEYWORDS
+        or token in _AUDIO_STYLES
+        or _OPTION_NAME.match(token)
+        or _BPM_TOKEN.fullmatch(token)
+        or _RATING_TOKEN.fullmatch(token)
+        or _NUMBER_TOKEN.fullmatch(token)
+    )
+
+
+def _song_length(parts: list[re.Match[str]], *, explicit: bool) -> int:
+    if not parts or (not explicit and _is_option(parts[0])):
+        return 0
+    # Read options from the end, keeping embedded words/numbers in the title.
+    end = len(parts)
+    while end > 1 and _is_option(parts[end - 1]):
+        word = parts[end - 1][0]
+        if word.isdecimal() and len(word) >= 4:  # Years, e.g. "Summer 2024".
+            break
+        end -= 1
+    return end
+
+
 def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
     text = (raw_args or "").strip()
     custom_title: str | None = None
     song_query = None
     clip_only = False
-    # Consume the whole title before parsing assignments, note grids or numbers.
+    # Also accept older quoted commands, including titles containing option text.
     if text and text[0] in _SONG_QUOTES:
         if has_audio:
             raise CommandUsageError(_SONG_AUDIO_CONFLICT)
         value, closing, rest = text[1:].partition(_SONG_QUOTES[text[0]])
         if not closing or (rest and not rest[0].isspace()):
             raise CommandUsageError(
-                "请用成对的引号包住歌名，参数前留空格，例如 /tja “夏祭り” 9.5。"
+                "请直接写歌名，参数前留空格，例如 /tja 夏祭り 9.5。"
             )
         song_query = " ".join(value.split())
-        if not 1 <= len(song_query) <= 120:
-            raise CommandUsageError("歌名需要 1～120 个字符。")
         text = rest.strip()
-        has_audio = True
 
     def _capture_title(match: re.Match[str]) -> str:
         nonlocal custom_title
@@ -230,24 +274,24 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
         custom_title = cleaned[:96]
         return " "
 
-    text = _TITLE_ASSIGN.sub(_capture_title, text)
-
-    # Extract bracketed groups intact before whitespace splitting so "【16， 24】" stays one token.
-    tokens: list[tuple[bool, str]] = []
-    pos = 0
-    for match in _BRACKET_GROUP.finditer(text):
-        before = text[pos : match.start()].strip()
-        if before:
-            for part in re.split(r"[\s\u3000]+", before):
-                if part:
-                    tokens.append((False, part))
-        tokens.append((True, match.group(1)))
-        pos = match.end()
-    after = text[pos:].strip()
-    if after:
-        for part in re.split(r"[\s\u3000]+", after):
-            if part:
-                tokens.append((False, part))
+    text = _TITLE_ASSIGN.sub(_capture_title, text).strip()
+    explicit = _SONG_PREFIX.match(text) if song_query is None else None
+    if explicit:
+        text = text[explicit.end() :]
+        if not text:
+            raise CommandUsageError("请填写歌名，例如 /tja 歌名=180。")
+    tokens = list(_COMMAND_TOKEN.finditer(text))
+    if song_query is None:
+        count = _song_length(tokens, explicit=bool(explicit))
+        if count:
+            song_query = " ".join(text[: tokens[count - 1].end()].split())
+            tokens = tokens[count:]
+    if song_query is not None:
+        if has_audio:
+            raise CommandUsageError(_SONG_AUDIO_CONFLICT)
+        if not 1 <= len(song_query) <= 120:
+            raise CommandUsageError("歌名需要 1～120 个字符。")
+        has_audio = True
 
     bpm: float | None = None
     rating: float | None = None
@@ -256,16 +300,9 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
     bare_numbers: list[float] = []
     style = temperature = big_style = None
     specialist = None
-    styles = {
-        "偏体力": "stamina",
-        "体力": "stamina",
-        "均衡": "balanced",
-        "偏复合": "complex",
-        "复合": "complex",
-    }
-
-    for is_bracketed, token in tokens:
-        if is_bracketed:
+    for part in tokens:
+        token = part[0]
+        if part[1]:
             inner = token[1:-1].strip()
             # Keep backward compatibility for "/tja 【180】" when no audio is quoted.
             if (
@@ -285,7 +322,7 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
         if token == "片段":
             if song_query is None or clip_only:
                 raise CommandUsageError(
-                    "「片段」只能在带引号的歌名后使用一次，例如 /tja “夏祭り” 片段。"
+                    "「片段」只能在歌名后使用一次，例如 /tja 夏祭り 片段。"
                 )
             clip_only = True
             continue
@@ -309,10 +346,10 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
             if not big_style:
                 raise CommandUsageError("大饼风格请选择关闭、克制、自然或强调。")
             continue
-        if has_audio and token in styles:
+        if has_audio and token in _AUDIO_STYLES:
             if style is not None:
                 raise CommandUsageError("配色风格重复，请选择偏体力、均衡或偏复合。")
-            style = styles[token]
+            style = _AUDIO_STYLES[token]
             continue
         if has_audio and (
             match := re.fullmatch(r"(?:温度|temp|temperature)[=＝](.*)", lower)
@@ -351,15 +388,6 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
             bare_numbers.append(float(token))
             continue
 
-        if (
-            not has_audio
-            and not bare_numbers
-            and bpm is None
-            and not token.startswith(("模型", "model"))
-        ):
-            raise CommandUsageError(
-                "按歌名制谱请给歌名加引号，例如 /tja “夏祭り”。\n" + USAGE_TEXT
-            )
         raise CommandUsageError(f"无法识别参数「{token}」。\n{USAGE_TEXT}")
 
     if allowed_subdivisions is not None:
@@ -943,8 +971,9 @@ async def extract_chat_audio(
 
     if candidate is None:
         return None
-    if command_args and command_args[0] in _SONG_QUOTES:
-        raise CommandUsageError(_SONG_AUDIO_CONFLICT)
+    if command_args:
+        # Resolve conflicts and bad parameters before downloading a quoted file.
+        parse_tja_command(command_args, has_audio=True)
 
     kind, component, data, sender_name = candidate
     raw_name = str(data.get("name") or data.get("file_name") or data.get("file") or "")

@@ -29,7 +29,7 @@ rate = source.ANALYSIS_SAMPLE_RATE
 
 class SongEvent(_FakeEvent):
     def __init__(
-        self, command="/tja “夏祭り”", *, sender="12345", platform="aiocqhttp", **kwargs
+        self, command="/tja 夏祭り", *, sender="12345", platform="aiocqhttp", **kwargs
     ):
         super().__init__(command, **kwargs)
         self.sender = sender
@@ -43,6 +43,57 @@ class SongEvent(_FakeEvent):
 
 
 class SongParserTests(unittest.TestCase):
+    def test_plain_song_titles_keep_spaces_punctuation_and_artist(self):
+        for title in (
+            "千本桜",
+            "千本桜 黒うさP",
+            "Bad Apple!! feat. nomico",
+            "Don't Stop Me Now (Live)",
+            "夏祭り（现场版）",
+            "Summer 2024",
+            "Fly 2 the Moon",
+            "青花瓷 周杰伦",
+        ):
+            with self.subTest(title=title):
+                spec = chat_audio.parse_tja_command(title, has_audio=False)
+                self.assertEqual(spec.song_query, title)
+                self.assertIsNone(spec.bpm)
+                self.assertIsNone(spec.level)
+                self.assertFalse(spec.clip_only)
+
+    def test_song_suffix_can_mix_audio_options_and_spaced_grids(self):
+        spec = chat_audio.parse_tja_command(
+            'Bad Apple!! (Live) 片段 bpm=180 9.5 里 【16， 32】 模型=滚奏 偏复合 温度=0.8 大饼=自然 title="标题 1"',
+            has_audio=False,
+        )
+        self.assertEqual(spec.song_query, "Bad Apple!! (Live)")
+        self.assertTrue(spec.clip_only)
+        self.assertEqual(
+            (spec.bpm, spec.difficulty_constant, spec.course), (180, 9.5, "Edit")
+        )
+        self.assertEqual(
+            (spec.style, spec.temperature, spec.big_style), ("complex", 0.8, "natural")
+        )
+        self.assertEqual(
+            (spec.specialist, spec.allowed_subdivisions), ("滚奏", (16, 32))
+        )
+        self.assertEqual(spec.custom_title, "标题 1")
+
+    def test_numeric_and_reserved_names_do_not_steal_existing_commands(self):
+        for name in ("180", "鬼", "片段", "help", "帮助"):
+            spec = chat_audio.parse_tja_command(f"歌名={name} 片段", has_audio=False)
+            self.assertEqual(spec.song_query, name)
+            self.assertTrue(spec.clip_only)
+        for args, audio in (
+            ("180【16，24】", False),
+            ("【180】 9.5 里", False),
+            ("9.5 里 模型=超车", True),
+            ("180 9.5 title=夏祭り", False),
+        ):
+            self.assertIsNone(
+                chat_audio.parse_tja_command(args, has_audio=audio).song_query
+            )
+
     def test_song_preserves_numbers_options_and_punctuation_inside_quotes(self):
         for arg in ('"180"', "“180”", "‘180’", "'180'"):
             spec = chat_audio.parse_tja_command(arg, has_audio=False)
@@ -77,7 +128,12 @@ class SongParserTests(unittest.TestCase):
             ('"  "', False),
             ("180 片段", False),
             ("片段", True),
-            ("歌名", False),
+            ("歌名", True),
+            ("歌名=", False),
+            ("千本桜 片段 片段", False),
+            ("千本桜 模型=不存在", False),
+            ("千本桜 温度=3", False),
+            ("歌" * 121, False),
             ('"一" "二"', False),
             ('"一" 模型=超车 【32】', False),
         ]:
@@ -139,7 +195,7 @@ class SongModeTests(unittest.IsolatedAsyncioTestCase):
         self.plugin.jobs = limits.GenerationLimits(self.root)
         key, sent = next(iter(self.plugin.jobs.sent.items()))
         self.settings.update(clip_seconds=42, full_cooldown_minutes=3)
-        other = SongEvent('/tja "另一首"', group_id="999")
+        other = SongEvent("/tja 另一首", group_id="999")
 
         async def check_notice(event, spec, audio):
             self.assertIn("冷却还剩 2 分 50 秒", event.sent[0].chain[0].text)
@@ -175,7 +231,7 @@ class SongModeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await self.command(event), [])
                 self.assertEqual(self.calls[-1][1], mode)
         self.assertEqual(
-            await self.command(SongEvent('/tja "180" 片段', sender="777")), []
+            await self.command(SongEvent("/tja 歌名=180 片段", sender="777")), []
         )
         self.assertEqual(self.calls[-1], ("180", 30))
         self.assertEqual(await self.command(SongEvent(sender="777")), [])
@@ -219,7 +275,7 @@ class SongModeTests(unittest.IsolatedAsyncioTestCase):
         ongoing = asyncio.create_task(self.command(SongEvent(sender="2000")))
         await asyncio.wait_for(ready.wait(), 3)
         try:
-            for cmd in ('/tja "B"', "/tja 180"):
+            for cmd in ("/tja B", "/tja 180"):
                 self.assertIn("全局生成上限", (await self.command(SongEvent(cmd)))[0])
             self.assertEqual((await self.plugin.generate())["status"], 409)
             self.assertEqual(len(self.calls), 1)
@@ -268,7 +324,7 @@ class SongModeTests(unittest.IsolatedAsyncioTestCase):
         song = source.SongAudio(
             self.root / "song.wav", "song.wav", "夏祭り", "song", pcm, 0, True, False
         )
-        spec = chat_audio.parse_tja_command("“夏祭り” bpm=240 9.0", has_audio=False)
+        spec = chat_audio.parse_tja_command("夏祭り bpm=240 9.0", has_audio=False)
         chart, options = await asyncio.to_thread(
             self.plugin._build_chat_request, spec, song
         )
@@ -294,12 +350,14 @@ class SongModeTests(unittest.IsolatedAsyncioTestCase):
             audio = source.SongAudio(
                 path, path.name, "曲名 - 歌手", "song", pcm, 61, False, False
             )
-            event = SongEvent('/tja “123” 片段 9.5 里 title="我的标题"')
+            event = SongEvent('/tja 千本桜 黒うさP 片段 9.5 里 title="我的标题"')
             with (
-                patch.object(self.main, "fetch_song", return_value=audio),
+                patch.object(self.main, "fetch_song", return_value=audio) as fetch,
                 patch.object(self.main, "render_mp4", return_value=b"mp4") as render,
             ):
                 self.assertEqual(await self.command(event), [])
+            self.assertEqual(fetch.await_args.args[0], "千本桜 黒うさP")
+            self.assertEqual(fetch.await_args.args[2], 30)
             self.assertIn("1:01", event.sent[0].chain[0].text)
             self.assertIn("曲名 - 歌手", event.sent[0].chain[0].text)
             chart, bars = render.call_args.args

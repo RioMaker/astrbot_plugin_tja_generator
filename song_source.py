@@ -197,7 +197,7 @@ async def _resolve(session, query, directory, clip_seconds):
     rows = result.get("songs") if isinstance(result, dict) else None
     candidates = ranked(query, rows if isinstance(rows, list) else [])
     if not candidates:
-        raise ChatAudioError("网易云没有搜到这首歌，请检查歌名或在引号内加上歌手名。")
+        raise ChatAudioError("网易云没有搜到这首歌，请检查歌名或在歌名后加上歌手名。")
 
     previews = []
     too_long = False
@@ -273,7 +273,7 @@ async def _resolve(session, query, directory, clip_seconds):
             "网易云仅提供试听，未消耗整首冷却。可在歌名后加「片段」试用试听音源。"
         )
     raise ChatAudioError(
-        "未找到可用的网易云音源（可能需要会员）。可在引号内加上歌手名，或直接引用音频发 /tja。"
+        "未找到可用的网易云音源（可能需要会员）。可在歌名后加上歌手名，或直接引用音频发 /tja。"
     )
 
 
