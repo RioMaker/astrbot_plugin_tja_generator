@@ -67,7 +67,7 @@
     "description": "参考音频",
     "default": [],
     "file_types": ["ogg", "wav", "mp3", "flac", "m4a"],
-    "hint": "最多分析前 180 秒。R4～R6 可选自动跟拍。超过 8 小节时，R5 安排乐段疏密，R6 进一步校准最难的连续 4 小节。群聊引用音频时省略 BPM 可自动判拍。"
+    "hint": "生成页最多配谱 180 秒。R4～R7-D 可选自动跟拍。R7-D 另需分轨模型包，会先分析原曲。超过 8 小节时，R5 安排乐段疏密，R6 和 R7-D 进一步校准最难的连续 4 小节。群聊引用音频时省略 BPM 可自动判拍。"
   },
   "don_sound": {
     "type": "file",
@@ -99,14 +99,14 @@
         "type": "int",
         "description": "总拍数",
         "default": -1,
-        "hint": "每 4 拍为一小节。通用默认值支持 1～32 拍，空白模板支持 1～1024 拍。R5、R6 音频配谱可在生成页按音频长度取拍数，或单次填写至 720 拍。",
+        "hint": "每 4 拍为一小节。通用默认值支持 1～32 拍，空白模板支持 1～1024 拍。R5、R6 和 R7-D 音频配谱可在生成页按音频长度取拍数，或单次填写至 720 拍。",
         "obvious_hint": true
       },
       "difficulty_constant": {
         "type": "float",
         "description": "难度系数（定数）",
         "default": -1.0,
-        "hint": "可填 2.0～11.1。填 0 时，音频模式按星级取定数（最低 2.0），纯参数模式不指定定数。R6 长谱把定数作为最难连续 4 小节的目标，按有效时长控制总打数。"
+        "hint": "可填 2.0～11.1。填 0 时，音频模式按星级取定数（最低 2.0），纯参数模式不指定定数。R6 和 R7-D 长谱把定数作为最难连续 4 小节的目标，按有效时长控制总打数。"
       },
       "course": {
         "type": "string",
@@ -165,11 +165,11 @@
         "options": ["stamina", "balanced", "complex"],
         "labels": ["偏体力（少换色）", "均衡", "偏复合（多换色）"],
         "default": "balanced",
-        "hint": "八小节测试集红蓝命中率　R1 59.49% · 复合 60.05% · GRU 61.03%。R5、R6 短段沿用 R4 复合。R2～R6 按连段控制换色倾向，没有连续三打时三档效果相同。"
+        "hint": "八小节测试集红蓝命中率　R1 59.49% · 复合 60.05% · GRU 61.03%。R5、R6 短段沿用 R4 复合。R2～R7-D 按连段控制换色倾向，没有连续三打时三档效果相同。"
       },
       "audio_big": {
         "type": "string",
-        "description": "大饼风格（Audio8 R4～R6）",
+        "description": "大饼风格（Audio8 R4～R7-D）",
         "options": ["off", "restrained", "natural", "bold"],
         "labels": ["关闭", "克制", "自然", "强调"],
         "default": "natural",
@@ -177,7 +177,7 @@
       },
       "audio_timing": {
         "type": "string",
-        "description": "生成页节拍（Audio8 R4～R6）",
+        "description": "生成页节拍（Audio8 R4～R7-D）",
         "options": ["manual", "auto"],
         "labels": ["手动固定", "自动跟拍"],
         "default": "manual",
@@ -222,7 +222,7 @@
         "description": "音频配色温度",
         "default": 0.75,
         "slider": {"min": 0.1, "max": 2.0, "step": 0.05},
-        "hint": "Audio8 R2～R6 使用 0.1～2.0。越低越偏向高概率颜色，越高越随机。R6 长谱会结合最终换色复核最难段，落点可能随之调整。"
+        "hint": "Audio8 R2～R7-D 使用 0.1～2.0。越低越偏向高概率颜色，越高越随机。R6 和 R7-D 长谱会结合最终换色复核最难段，落点可能随之调整。"
       },
       "temperature": {
         "type": "float",

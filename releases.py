@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .coloring import read_palette
 from .first8 import MODEL_DIR, load_cpu_session
+from .r7_pack import FINGERPRINT
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,7 @@ class AudioRelease:
     sections: str = ""
     policy_run: str = ""
     policy: str = ""
+    frontend: str = ""
 
     def load(self, root: Path):
         directory = root / self.directory
@@ -48,7 +50,7 @@ class AudioRelease:
         data = (folder / "palette.json").read_bytes()
         if hashlib.sha256(data).hexdigest() != self.palette:
             raise ValueError("Audio8 配色统计校验失败")
-        stats = read_palette(data, self.run)
+        stats = read_palette(data, LEGACY.run if self.frontend else self.run)
         gru = (
             load_cpu_session(folder / "color_gru.onnx", self.gru) if self.gru else None
         )
@@ -72,6 +74,15 @@ class AudioRelease:
                 "gru": self.gru,
                 **({"sections": self.sections} if self.sections else {}),
                 **({"policy": self.policy} if self.policy else {}),
+                **(
+                    {
+                        "frontend": self.frontend,
+                        "memory_placement": LEGACY.placement,
+                        "memory_color": LEGACY.color,
+                    }
+                    if self.frontend
+                    else {}
+                ),
             },
         }
 
@@ -139,7 +150,20 @@ CALIBRATED = replace(
     policy_run="20261215-160436-audio8-r6",
     policy="8186c5a08938a6271ffca7486f812d1927c2bc17438d0219e47d975539985372",
 )
-RELEASES = {
+R7D = replace(
+    CALIBRATED,
+    id="audio8-r7-d",
+    name="R7-D · 分轨乐句",
+    date="2026-12-15",
+    description="试用版。分离鼓、贝斯、人声和其他伴奏，结合音高、主副歌、全曲进度和重复乐句预测落点与配色。长谱沿用 R6 定数校准。分轨耗时较长。",
+    run="20261215-212814-audio8-r7-d-full",
+    directory="20261215-212814-audio8-r7-d-full",
+    placement="84384f3527cbbe28bc9b00de3275dd9be7ddeea13f02077e42113f79de11d56a",
+    color="65be7cb44eed485b2f6383f49b6826fc8252e6c7a533af3d1ec6f32526f685ec",
+    frontend=FINGERPRINT,
+)
+# The historical offline scorer uses only a mono spectrogram cache.
+MEL_RELEASES = {
     r.id: r
     for r in (
         STABLE,
@@ -151,6 +175,7 @@ RELEASES = {
         LEGACY,
     )
 }
+RELEASES = {**MEL_RELEASES, R7D.id: R7D}
 SCORES = MODEL_DIR / "audio8" / "scores.json"
 TEST_SCORES = MODEL_DIR / "audio8" / "scores-test.json"
 TIMING_SCORES = MODEL_DIR / "audio8" / "timing.json"

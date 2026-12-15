@@ -92,9 +92,12 @@ function updateAudioVisibility() {
       ? "请按音乐填写 BPM 和偏移。固定种子后，可比较不同配色。"
       : "原版采用固定配色。要调风格和温度，请切换模型版本。")
     : "未获取到 Audio8 版本，请到「模型版本」刷新。";
+  if (version?.hashes.frontend && !catalog.warning) {
+    byId("audio-version").textContent += " R7-D 会先分析原曲的四条音轨和段落，生成时间较长。";
+  }
   if (version?.section_run && !catalog.warning) {
     byId("audio-version").textContent += version.policy_run
-      ? " R6 以最难的连续 4 小节为目标。超过 8 小节时生效，建议用整曲。"
+      ? " 超过 8 小节时，按最难的连续 4 小节校准定数。"
       : " R5 在超过 8 小节时按乐段安排疏密，建议使用整曲。";
     const target = Number(form.elements.namedItem("chart.difficulty_constant")?.value);
     const level = Number(form.elements.namedItem("chart.level")?.value);
@@ -309,7 +312,8 @@ function showModels(data) {
     details.append(node("summary", "训练批次与 SHA-256"), node("code", item.run));
     if (item.section_run) details.append(node("code", "乐段 " + item.section_run));
     if (item.policy_run) details.append(node("code", "定数 " + item.policy_run));
-    const names = { placement: "落点", color: "音符", palette: "统计", gru: "GRU", sections: "乐段", policy: "定数" };
+    const names = { placement: "落点", color: "音符", palette: "统计", gru: "GRU", sections: "乐段", policy: "定数",
+      frontend: "分轨与段落", memory_placement: "乐句参考落点", memory_color: "乐句参考配色" };
     for (const [key, hash] of Object.entries(item.hashes)) {
       if (hash) details.append(node("code", names[key] + " " + hash));
     }
@@ -672,7 +676,7 @@ form.addEventListener("submit", async (event) => {
     showPreview("已生成", generated.tja, generated.changed_hits, generated.added_hits, generated.overtake_hits);
     const modelName = generated.base_model
       ? generated.model_name
-      : generated.model.endsWith("-audio8") ? "Audio8 " + (generated.model_name || "") : "First8";
+      : generated.model_version?.startsWith("audio8-") ? "Audio8 " + (generated.model_name || "") : "First8";
     const additions = generated.added_32 == null ? "" : generated.added_32
       ? " · 绿色标出 " + generated.added_32 + " 处 32 分加打" : " · 本段无合适的 32 分落点";
     const overtakes = !generated.overtake_hits ? "" : generated.overtake_hits.length
@@ -680,7 +684,8 @@ form.addEventListener("submit", async (event) => {
     const colors = generated.color_style ? " · " + styleNames[generated.color_style] + " · 温度 " + generated.temperature : "";
     generationDetails.textContent = modelName + additions + overtakes + colors + " · " + generated.beats + " 拍 · " + generated.hits + " 打 · 种子 " + generated.seed;
     renderSections(generated);
-    if (generated.sections?.length === 0) generationDetails.textContent += " · 短段沿用 R4 复合跟拍";
+    if (generated.sections?.length === 0) generationDetails.textContent += generated.model_version === "audio8-r7-d"
+      ? " · R7-D 短段不启用长谱校准" : " · 短段沿用 R4 复合跟拍";
     if (generated.big_style) {
       const [lo, hi] = generated.bpm_range.map((v) => Number(v.toFixed(2)));
       const tempo = generated.bpm_changes ? lo + "～" + hi + " BPM · 变速 " + generated.bpm_changes + " 次" : lo + " BPM";
@@ -689,7 +694,7 @@ form.addEventListener("submit", async (event) => {
         " " + generated.big_before + " → " + generated.big_after + "（调整 " + generated.big_changed + " 打）";
     }
     generationDetails.title = generated.base_model
-      ? modelName + " · 基础模型 " + (generated.base_model.endsWith("-audio8") ? "Audio8" : "First8")
+      ? modelName + " · 基础模型 " + (generated.base_version?.startsWith("audio8-") ? "Audio8" : "First8")
       : "模型 " + generated.model;
     generationDetails.hidden = false;
     downloadGeneratedButton.hidden = false;

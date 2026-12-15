@@ -10,6 +10,7 @@ from threading import Lock
 from .audio8 import AudioEightModel
 from .chart import ChartConfigError, ChartRequest, audio_difficulty_constant
 from .first8 import FirstEightModel, GenerationOptions
+from .r7_pack import PACK
 from .releases import LEGACY, RELEASES, STABLE, score_report
 from .sections import summary
 from .specialists import SPECIALISTS, specialist_catalog, specialist_for
@@ -24,6 +25,7 @@ class ChartGenerator:
         self._lock = Lock()
         self._parameters = FirstEightModel()
         self._specialists = {item.name: item() for item in SPECIALISTS}
+        self._data_dir = data_dir
         self._file = None if data_dir is None else data_dir / "audio8-selection.json"
         self._audio, self._warning, self._pinned = self._restore()
         try:
@@ -40,7 +42,7 @@ class ChartGenerator:
                 release = RELEASES[saved["version"]]
                 if saved["hashes"] != release.describe()["hashes"]:
                     raise ValueError("版本文件已变更")
-                return AudioEightModel(release), "", True
+                return AudioEightModel(release, self._data_dir), "", True
             except FileNotFoundError:
                 pass
             except (OSError, ValueError, KeyError, TypeError):
@@ -81,7 +83,13 @@ class ChartGenerator:
             "default": STABLE.id,
             "warning": self._warning,
             "pinned": self._pinned,
-            "versions": [r.describe() for r in RELEASES.values()],
+            "versions": [
+                r.describe()
+                for r in RELEASES.values()
+                if not r.frontend
+                or r == self.audio_release
+                or (self._data_dir is not None and (self._data_dir / PACK).is_file())
+            ],
             "specialists": specialist_catalog(),
             "benchmark": score_report(),
             "test_benchmark": score_report(test=True),
@@ -100,7 +108,7 @@ class ChartGenerator:
         try:
             if self._audio.release.id != expected:
                 raise InferenceBusyError("当前版本已变更，请刷新后重新确认。")
-            candidate = AudioEightModel(RELEASES[version])
+            candidate = AudioEightModel(RELEASES[version], self._data_dir)
             candidate.verify()
             self._save(candidate.release)
             self._audio, self._warning, self._pinned = (

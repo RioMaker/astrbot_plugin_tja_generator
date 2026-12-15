@@ -68,7 +68,9 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--corpus", type=Path)
     parser.add_argument("--split", choices=("val", "test"), default="val")
-    parser.add_argument("--base", choices=tuple(releases.RELEASES), default="audio8-r2")
+    parser.add_argument(
+        "--base", choices=tuple(releases.MEL_RELEASES), default="audio8-r2"
+    )
     args = parser.parse_args()
     data = score(args.root, args.corpus, args.split, args.base)
     with args.output.open("x", encoding="utf-8") as f:

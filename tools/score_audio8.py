@@ -219,7 +219,7 @@ def score(root, split):
     from tja import load_json
 
     predictions = {}
-    for release in releases.RELEASES.values():
+    for release in releases.MEL_RELEASES.values():
         model = audio.AudioEightModel(release)
         model.verify()
         results = []

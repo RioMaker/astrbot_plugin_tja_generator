@@ -6,11 +6,12 @@ import hashlib
 import itertools
 import secrets
 from functools import cached_property
+from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
 
-from . import calibration, peak, sections
+from . import calibration, peak, r7_pack, sections
 from .accents import resize_notes
 from .audio_analysis import ANALYSIS_SAMPLE_RATE, AudioAnalysisError, decode_mono_pcm
 from .chart import BEATS_PER_MEASURE, ChartRequest, audio_difficulty_constant
@@ -154,8 +155,17 @@ class Window(NamedTuple):
 
 
 class AudioEightModel:
-    def __init__(self, release: AudioRelease = LEGACY):
+    def __init__(self, release: AudioRelease = LEGACY, data_dir: Path | None = None):
         self.release = release
+        self._data_dir = data_dir
+
+    @cached_property
+    def _reference(self):
+        return AudioEightModel(LEGACY)
+
+    @cached_property
+    def _stems(self):
+        return r7_pack.load_pack(self._data_dir)
 
     @cached_property
     def _runtime(self):
@@ -179,7 +189,19 @@ class AudioEightModel:
 
     def check_optional_files(self):
         """Detect a damaged optional bundle on startup without instantiating ONNX."""
+        if self.release.frontend:
+            r7_pack.load_pack(self._data_dir, verify_only=True)
         for folder, name, digest in (
+            (
+                self.release.directory,
+                "placement.onnx",
+                self.release.placement if self.release.frontend else "",
+            ),
+            (
+                self.release.directory,
+                "color.onnx",
+                self.release.color if self.release.frontend else "",
+            ),
             (self.release.extras, "palette.json", self.release.palette),
             (self.release.extras, "color_gru.onnx", self.release.gru),
             (self.release.section_run, "sections.onnx", self.release.sections),
@@ -192,11 +214,18 @@ class AudioEightModel:
 
     def verify(self):
         """Run real graph calls before switching a live instance."""
+        channels = 255
+        if self.release.frontend:
+            nets, planner = self._stems
+            self._reference.verify()
+            frontend = r7_pack.dependencies()
+            frontend.analyze(np.zeros((frontend.RATE, 2), "f"), nets, planner)
+            channels += frontend.WIDTH["D"]
         placement, color, _ = self._runtime
         logits, ctx = placement.run(
             None,
             {
-                "frames": np.zeros((1, TICKS, 255), np.float32),
+                "frames": np.zeros((1, TICKS, channels), np.float32),
                 "cond": np.zeros((1, 3), np.float32),
             },
         )
@@ -271,7 +300,43 @@ class AudioEightModel:
             dtype=np.float32,
         )
 
+    def _first_pass(self, mel, chart, cond):
+        """Frozen R1 predictions for R7-D. Reset history every eight bars as in training."""
+        rng = np.random.default_rng(17)
+        notes = np.zeros((chart.measures * CELLS, 4), dtype=np.float32)
+        color = self._reference._runtime[1]
+        for base, frames, scores, ctx in self._reference.windows(mel, chart, cond):
+            draws = rng.random((TICKS, 2))
+            valid = frames[0, : len(scores), CENTER_VALID] > 0
+            valid &= np.arange(len(scores)) % 3 == 0
+            history = np.zeros((1, HISTORY), dtype=np.int64)
+            times = np.full_like(history, -MAX_GAP)
+            for tick in _select_hits(scores, valid):
+                (attrs,) = color.run(
+                    None,
+                    {
+                        "context": ctx[:, tick],
+                        "history": history,
+                        "gaps": np.minimum(tick - times, MAX_GAP),
+                        "difficulty": cond[:, 2:3],
+                    },
+                )
+                kat, big = draws[tick] < _sigmoid(attrs[0])
+                notes[base + tick] = (1, not kat, kat, big)
+                history[0, :-1], times[0, :-1] = history[0, 1:], times[0, 1:]
+                history[0, -1], times[0, -1] = 1 + int(kat) + 2 * int(big), tick
+        return notes
+
     def windows(self, mel, chart, cond):
+        side = None
+        if self.release.frontend:
+            if chart.audio_path is None:
+                raise AudioAnalysisError("R7-D 分轨需要原始音频。")
+            frontend = r7_pack.dependencies()
+            feat = frontend.extract(chart.audio_path, *self._stems)
+            side = frontend.side_inputs(
+                feat, chart, lambda: self._first_pass(mel, chart, cond)
+            )
         placement = self._runtime[0]
         length = chart.beats * TICKS_PER_BEAT
         variable = chart.beat_bpms or (
@@ -297,8 +362,13 @@ class AudioEightModel:
                 local_cond[0, 0] = (n * 5 / elapsed - 180) / 60
             frames = features_at_ticks(mel, start, chart.bpm, times=times_at_ticks)
             if np.any(frames[0, :n, CENTER_VALID]):
+                inputs = frames
+                if side is not None:
+                    extra = side[base : base + TICKS]
+                    padded = np.pad(extra, ((0, TICKS - len(extra)), (0, 0)))
+                    inputs = np.concatenate((frames, padded[None]), axis=-1)
                 logits, contexts = placement.run(
-                    None, {"frames": frames, "cond": local_cond}
+                    None, {"frames": inputs, "cond": local_cond}
                 )
                 scores = _sigmoid(logits[0, :n])
             else:

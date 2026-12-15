@@ -1,0 +1,99 @@
+{
+  "run": "20261215-212814-audio8-r7-d-full",
+  "opset": 17,
+  "checkpoint_sha256": "38f7d984b383aca56c481e2ae849624e53f24def191d134a504ecc348344b5f2",
+  "base": "20261212-152124-audio8",
+  "placement": {
+    "file": "placement.onnx",
+    "sha256": "84384f3527cbbe28bc9b00de3275dd9be7ddeea13f02077e42113f79de11d56a",
+    "bytes": 1229198,
+    "inputs": {
+      "frames": {
+        "type": "tensor(float)",
+        "shape": [
+          1,
+          384,
+          367
+        ]
+      },
+      "cond": {
+        "type": "tensor(float)",
+        "shape": [
+          1,
+          3
+        ]
+      }
+    },
+    "outputs": {
+      "logits": {
+        "type": "tensor(float)",
+        "shape": [
+          1,
+          384
+        ]
+      },
+      "contexts": {
+        "type": "tensor(float)",
+        "shape": [
+          1,
+          384,
+          24
+        ]
+      }
+    }
+  },
+  "color": {
+    "file": "color.onnx",
+    "sha256": "65be7cb44eed485b2f6383f49b6826fc8252e6c7a533af3d1ec6f32526f685ec",
+    "bytes": 20950,
+    "inputs": {
+      "context": {
+        "type": "tensor(float)",
+        "shape": [
+          1,
+          24
+        ]
+      },
+      "history": {
+        "type": "tensor(int64)",
+        "shape": [
+          1,
+          4
+        ]
+      },
+      "gaps": {
+        "type": "tensor(int64)",
+        "shape": [
+          1,
+          4
+        ]
+      },
+      "difficulty": {
+        "type": "tensor(float)",
+        "shape": [
+          1,
+          1
+        ]
+      }
+    },
+    "outputs": {
+      "color_logits": {
+        "type": "tensor(float)",
+        "shape": [
+          1,
+          2
+        ]
+      }
+    }
+  },
+  "validation": {
+    "windows": 631,
+    "songs": 102,
+    "color_history_checks": 1893
+  },
+  "max_abs_error": {
+    "logits": 5.7220458984375e-06,
+    "contexts": 3.337860107421875e-06,
+    "color_logits": 4.76837158203125e-06
+  }
+}
