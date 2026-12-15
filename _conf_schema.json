@@ -23,6 +23,39 @@
     "default": "60",
     "hint": "设置导出 MP4 谱面视频的帧率（60～120 FPS）。60 FPS 在手机 QQ 与浏览器兼容性最佳。"
   },
+  "generation": {
+    "type": "object",
+    "description": "按歌名制谱与全局并发",
+    "items": {
+      "clip_seconds": {
+        "type": "int",
+        "description": "推荐片段时长（秒）",
+        "default": 30,
+        "slider": {"min": 5, "max": 180, "step": 1},
+        "hint": "整首冷却期间或指定「片段」时生效。优先按歌词选段，音源较短时按实际时长生成。"
+      },
+      "full_cooldown_minutes": {
+        "type": "int",
+        "description": "每人整首冷却（分钟）",
+        "default": 15,
+        "slider": {"min": 0, "max": 1440, "step": 1},
+        "hint": "按歌名生成整首视频并成功发送后开始计时。同一用户跨群和私聊共享，0 表示关闭。"
+      },
+      "admin_qq_ids": {
+        "type": "list",
+        "description": "免整首冷却的管理员 QQ 号",
+        "default": [],
+        "hint": "每项填写一个 QQ 号。仅 OneBot QQ 发送者生效，仍受全局并发限制。"
+      },
+      "max_concurrent": {
+        "type": "int",
+        "description": "全局同时生成上限",
+        "default": 1,
+        "slider": {"min": 1, "max": 8, "step": 1},
+        "hint": "全部群聊、私聊和侧栏生成共享。达到上限会提示稍后再试。长视频占用较多 CPU 和内存，建议先用 1。"
+      }
+    }
+  },
   "requirements": {
     "type": "text",
     "description": "补充制谱要求",

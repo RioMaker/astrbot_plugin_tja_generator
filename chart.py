@@ -9,6 +9,8 @@ from pathlib import Path
 
 BEATS_PER_MEASURE = 4
 MAX_TEMPLATE_MEASURES = 256
+MAX_SONG_SECONDS = 600
+MAX_SONG_BEATS = MAX_SONG_SECONDS * 4  # 240 BPM
 AUDIO_FILES_FIELD = "audio_files"
 DON_SOUND_FIELD = "don_sound"
 KA_SOUND_FIELD = "ka_sound"
@@ -273,6 +275,8 @@ class ChartRequest:
     model_run: str = ""
     model_version: str = ""
     hit_scrolls: tuple[float, ...] = ()
+    song_start: int = 0
+    song_duration: float | None = None
 
     @property
     def measures(self) -> int:
@@ -318,6 +322,7 @@ class ChartRequest:
         audio_extensions: list[str],
         *,
         parameters: Mapping | None = None,
+        song_duration: float | None = None,
     ) -> "ChartRequest":
         mode = config.get("input_mode")
         if mode not in ("parameters", "audio"):
@@ -376,7 +381,12 @@ class ChartRequest:
             level=_integer(chart.get("level"), "星级", 1, 10),
             bpm=bpm,
             offset=_number(chart.get("offset"), "音频偏移"),
-            beats=_configured_beats(chart, parameters),
+            beats=(
+                _configured_beats(chart, parameters)
+                if song_duration is None
+                else _integer(chart.get("beats"), "总拍数", 1, MAX_SONG_BEATS)
+            ),
+            song_duration=song_duration,
             audio_name=audio_name,
             render_video=render_video,
             audio_path=audio_path,

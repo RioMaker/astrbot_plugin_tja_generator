@@ -16,7 +16,14 @@ class PageConfigTests(unittest.TestCase):
         self.schema = page_config.visible_schema(SCHEMA)
 
     def test_page_schema_and_defaults_exclude_hidden_fields(self):
-        self.assertEqual(self.schema.keys(), SCHEMA.keys())
+        self.assertEqual(self.schema.keys(), SCHEMA.keys() - {"generation"})
+        self.assertNotIn(
+            "generation", page_config.page_defaults(self.config, self.schema)
+        )
+        with self.assertRaises(ValueError):
+            page_config.apply_page_settings(
+                self.config, self.schema, {"generation": {"max_concurrent": 8}}
+            )
         for group in ("chart", "model", "sampling"):
             fields = SCHEMA[group]["items"]
             self.assertEqual(

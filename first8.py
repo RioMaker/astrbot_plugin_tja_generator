@@ -12,6 +12,7 @@ import numpy as np
 
 from .chart import (
     BEATS_PER_MEASURE,
+    MAX_SONG_BEATS,
     MAX_TEMPLATE_MEASURES,
     ChartConfigError,
     ChartRequest,
@@ -350,6 +351,8 @@ class GenerationOptions:
         allowed_subdivisions: tuple[int, ...] | None = None,
     ) -> "GenerationOptions":
         max_beats = MAX_EXTENDED_BEATS if allow_extended else MAX_BEATS
+        if allow_extended and chart.song_duration is not None:
+            max_beats = MAX_SONG_BEATS
         if chart.beats > max_beats:
             raise ChartConfigError(f"当前模型支持生成 1～{max_beats} 拍的谱面。")
         if not 120 <= chart.bpm <= 240:

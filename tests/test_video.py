@@ -101,6 +101,56 @@ class PreviewTests(unittest.TestCase):
         self.assertIn(b"mp4a", clip)
 
     @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")
+    def test_named_clip_starts_with_selected_music_and_no_preview_padding(self):
+        import numpy as np
+
+        rate = 16000
+        with tempfile.TemporaryDirectory() as directory:
+            audio = Path(directory) / "source.wav"
+            # Only the second second contains sound. The chart has no hits.
+            samples = np.zeros(3 * rate, dtype="<i2")
+            samples[rate : 2 * rate] = 12000 * np.sin(
+                880 * math.pi * np.arange(rate) / rate
+            )
+            with wave.open(str(audio), "wb") as sample:
+                sample.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+                sample.writeframes(samples.tobytes())
+            chart = replace(
+                self.chart,
+                beats=4,
+                audio_path=audio,
+                audio_name=audio.name,
+                offset=-0.25,
+                song_start=1,
+                song_duration=1.0,
+            )
+            path = Path(directory) / "result.mp4"
+            path.write_bytes(video.render_mp4(chart, ["0"], for_chat=True))
+            decoded = subprocess.run(
+                [
+                    which("ffmpeg"),
+                    "-v",
+                    "error",
+                    "-i",
+                    str(path),
+                    "-ac",
+                    "1",
+                    "-ar",
+                    str(rate),
+                    "-f",
+                    "s16le",
+                    "pipe:1",
+                ],
+                check=True,
+                capture_output=True,
+                timeout=10,
+            )
+            signal = np.frombuffer(decoded.stdout, dtype="<i2")
+            self.assertAlmostEqual(len(signal) / rate, 1.0, delta=0.05)
+            self.assertGreater(np.max(signal[: rate // 10]), 1000)
+            self.assertGreater(np.max(signal[-rate // 10 :]), 1000)
+
+    @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")
     def test_reference_audio_uses_offset_and_drums_continue_after_it_ends(self):
         rate = 8000
         with tempfile.TemporaryDirectory() as directory:

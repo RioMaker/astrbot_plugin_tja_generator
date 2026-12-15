@@ -3,13 +3,12 @@ from __future__ import annotations
 import re
 import subprocess
 import wave
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from functools import lru_cache
 from math import ceil, cos, floor, pi, sin
 from pathlib import Path
 from shutil import which
 from tempfile import TemporaryDirectory
-from threading import Lock
 from typing import TYPE_CHECKING, BinaryIO
 
 from .chart import (
@@ -71,7 +70,11 @@ _FPS_MAXRATE = {
     90: ("2600k", "5200k"),
     120: ("3200k", "6400k"),
 }
-_render_lock = Lock()
+
+
+def _lead_in(chart: ChartRequest) -> float:
+    # Named tracks keep their source timeline, including quiet intros and tails.
+    return LEAD_IN if chart.song_duration is None else -chart.offset
 
 
 class VideoRenderError(RuntimeError):
@@ -386,8 +389,9 @@ def _write_frames(
             label_font=label_font,
         )
 
+    lead_in = _lead_in(chart)
     for frame in range(frame_count):
-        seconds = frame / render_fps - LEAD_IN
+        seconds = frame / render_fps - lead_in
         chart_position = chart.position_at(seconds)
         bar_idx = min(max(0, floor(chart_position)), measure_count - 1)
         state = states[bar_idx]
@@ -401,7 +405,11 @@ def _write_frames(
 
         lane = lane_base.copy()
         draw = ImageDraw.Draw(lane)
-        for bar in bar_lines:
+        first_line = bisect_left(bar_lines, chart_position - 1 / PIXELS_PER_BAR)
+        last_line = bisect_right(
+            bar_lines, chart_position + (lane_width - hit_x) / PIXELS_PER_BAR
+        )
+        for bar in bar_lines[first_line:last_line]:
             x = round(hit_x + (bar - chart_position) * PIXELS_PER_BAR)
             if hit_x <= x < lane_width:
                 draw.line((x, 4, x, LANE_HEIGHT - 5), fill="#797a7c", width=2)
@@ -538,7 +546,7 @@ def _write_hit_track(
     track = np.zeros(round(duration * SAMPLE_RATE), dtype=np.float32)
     for position, note in _notes_in_bars(bars, chart.last_measure_beats):
         sound = samples["don" if note in "13" else "ka"]
-        start = round((LEAD_IN + chart.seconds_at(position)) * SAMPLE_RATE)
+        start = round((_lead_in(chart) + chart.seconds_at(position)) * SAMPLE_RATE)
         if start >= len(track):
             continue
         stop = min(start + len(sound), len(track))
@@ -565,6 +573,11 @@ def _encode_command(
     for_chat: bool = False,
 ) -> list[str]:
     maxrate, bufsize = _FPS_MAXRATE.get(fps, ("2000k", "4000k"))
+    if for_chat and chart.song_duration is not None:
+        # Reserve AAC, container and VBV overhead before encoding a long track.
+        budget = floor(MAX_VIDEO_BYTES * 8 * 0.92 / (duration + 2) / 1000) - 128
+        rate = min(int(maxrate[:-1]), max(1, budget))
+        maxrate, bufsize = f"{rate}k", f"{2 * rate}k"
     command = [
         encoder,
         "-nostdin",
@@ -587,7 +600,7 @@ def _encode_command(
         str(hits),
     ]
     # OFFSET is when music starts relative to the first bar.
-    audio_start = LEAD_IN + chart.offset
+    audio_start = _lead_in(chart) + chart.offset
     use_audio = chart.audio_path is not None and audio_start < duration
     if use_audio:
         extension = Path(chart.audio_name or chart.audio_path.name).suffix[1:].lower()
@@ -633,11 +646,14 @@ def _encode_command(
         ]
     if use_audio:
         delay = round(max(0, audio_start) * 1000)
+        trim = ""
+        if chart.song_duration is not None:
+            trim = f"atrim=start={chart.song_start}:duration={chart.song_duration:.6f},asetpts=PTS-STARTPTS,"
         command += [
             "-filter_complex",
             (
                 "[1:a:0]pan=stereo|c0=c0|c1=c0[hits];"
-                f"[2:a:0]adelay={delay}:all=1[music];"
+                f"[2:a:0]{trim}adelay={delay}:all=1[music];"
                 "[hits][music]amix=inputs=2:duration=first:weights='1 0.58':"
                 "normalize=0[mix]"
             ),
@@ -724,10 +740,12 @@ def render_mp4(
     if encoder is None:
         raise VideoRenderError("服务器找不到 FFmpeg。请安装后再生成 MP4。")
     fps = chart.video_fps if chart.video_fps in SUPPORTED_VIDEO_FPS else FPS
-    if not _render_lock.acquire(blocking=False):
-        raise VideoRenderError("服务器正在生成另一份视频，请稍后重试。")
+    # Chat and WebUI share admission before decoding. Each renderer has its own
+    # temporary directory, frame buffers and FFmpeg process.
     try:
-        frame_count = ceil((LEAD_IN + chart.duration + TAIL) * fps)
+        frame_count = ceil(
+            (chart.song_duration or (LEAD_IN + chart.duration + TAIL)) * fps
+        )
         duration = frame_count / fps
         with TemporaryDirectory(prefix="tja-preview-") as directory:
             output = Path(directory) / "preview.mp4"
@@ -742,5 +760,3 @@ def render_mp4(
             return output.read_bytes()
     except subprocess.TimeoutExpired as exc:
         raise VideoRenderError("MP4 编码超时，请稍后重试。") from exc
-    finally:
-        _render_lock.release()

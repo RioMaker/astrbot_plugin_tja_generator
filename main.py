@@ -3,6 +3,7 @@ import time
 import uuid
 from base64 import b64encode
 from collections.abc import Mapping
+from contextlib import nullcontext
 from dataclasses import replace
 from math import isfinite
 from pathlib import Path
@@ -22,6 +23,7 @@ from astrbot.api.web import (
 
 from .audio_analysis import (
     ANALYSIS_SAMPLE_RATE,
+    MAX_AUDIO_BEATS,
     AudioAnalysisError,
     analyze_pcm,
     decode_mono_pcm,
@@ -30,6 +32,7 @@ from .chart import (
     AUDIO_FILES_FIELD,
     DON_SOUND_FIELD,
     KA_SOUND_FIELD,
+    MAX_SONG_BEATS,
     ChartConfigError,
     ChartRequest,
     audio_difficulty_constant,
@@ -42,18 +45,21 @@ from .chart import (
 )
 from .chat_audio import (
     MODEL_HELP,
+    SONG_HELP,
     USAGE_TEXT,
     ChatAudio,
     ChatAudioError,
     CommandSpec,
-    CommandUsageError,
     extract_chat_audio,
     extract_command_args,
+    has_audio_or_reply,
     parse_tja_command,
 )
 from .first8 import GenerationOptions
+from .generation_limits import GenerationLimits, Limits, run_worker
 from .generator import ChartGenerator, InferenceBusyError
 from .page_config import apply_page_settings, page_defaults, visible_schema
+from .song_source import SongAudio, fetch_song
 from .specialists import specialist_for
 from .video import VideoRenderError, render_mp4
 
@@ -135,6 +141,8 @@ class TjaGenerator(Star):
             config.save_config()
         self.data_dir = StarTools.get_data_dir(PLUGIN_NAME)
         self.model = ChartGenerator(self.data_dir)
+        self.jobs = GenerationLimits(self.data_dir)
+        self.inference_lock = asyncio.Lock()
         self.page_schema = visible_schema(config.schema)
         self.audio_extensions = config.schema[AUDIO_FILES_FIELD]["file_types"]
         self.file_extensions = {
@@ -456,22 +464,32 @@ class TjaGenerator(Star):
 
     async def generate(self):
         try:
+            with self.jobs.slot(Limits.from_config(self.config)):
+                return await self._generate_page()
+        except InferenceBusyError as exc:
+            return error_response(str(exc), status_code=409)
+
+    async def _generate_page(self):
+        try:
             payload = await request.json(default={})
             config, parameters = self._request_settings(payload)
             chart = await self._read_request(config, parameters)
             render_video = payload.get("render_video", chart.render_video)
             if not isinstance(render_video, bool):
                 raise ChartConfigError("请选择是否同时导出 MP4。")
-            chart, options = await asyncio.to_thread(
-                self._prepare_page_request, config, chart, parameters
-            )
-            if (
-                chart.mode == "audio"
-                and payload.get("expected_version", options.expected_version)
-                != options.expected_version
-            ):
-                raise InferenceBusyError("Audio8 版本已变更，请刷新模型版本后再生成。")
-            result = await asyncio.to_thread(self.model.generate, chart, options)
+            async with self.inference_lock:
+                chart, options = await run_worker(
+                    self._prepare_page_request, config, chart, parameters
+                )
+                if (
+                    chart.mode == "audio"
+                    and payload.get("expected_version", options.expected_version)
+                    != options.expected_version
+                ):
+                    raise InferenceBusyError(
+                        "Audio8 版本已变更，请刷新模型版本后再生成。"
+                    )
+                result = await run_worker(self.model.generate, chart, options)
         except (ChartConfigError, AudioAnalysisError) as exc:
             return error_response(str(exc))
         except InferenceBusyError as exc:
@@ -508,7 +526,7 @@ class TjaGenerator(Star):
                     pressure=options.pressure,
                     bar_pressures=options.bar_pressures,
                 )
-                video = await asyncio.to_thread(render_mp4, render_chart, bars)
+                video = await run_worker(render_mp4, render_chart, bars)
                 result["video_mp4"] = b64encode(video).decode("ascii")
             except VideoRenderError as exc:
                 result["video_error"] = str(exc)
@@ -590,10 +608,12 @@ class TjaGenerator(Star):
         effective_const = audio_difficulty_constant(
             configured_difficulty_constant(chart_cfg, model_cfg), chart_cfg.get("level")
         )
-        pcm, truncated = decode_mono_pcm(chat_audio.path)
+        song = chat_audio if isinstance(chat_audio, SongAudio) else None
+        pcm, truncated = (song.pcm, False) if song else decode_mono_pcm(chat_audio.path)
         analysis = analyze_pcm(
             pcm,
             ANALYSIS_SAMPLE_RATE,
+            max_beats=MAX_SONG_BEATS if song else MAX_AUDIO_BEATS,
             bpm=spec.bpm,
             follow_tempo=release.adaptive,
             default_bpm=fallback_bpm,
@@ -622,14 +642,18 @@ class TjaGenerator(Star):
             "sampling": sampling_cfg,
         }
         base_request = ChartRequest.from_config(
-            request_config, self.data_dir, self.audio_extensions
+            request_config,
+            self.data_dir,
+            self.audio_extensions,
+            song_duration=song.duration if song else None,
         )
         chart = replace(
             base_request,
             mode="audio",
             audio_name=chat_audio.name,
             audio_path=chat_audio.path,
-            show_title=show_title,
+            show_title=show_title or song is not None,
+            song_start=song.start if song else 0,
             difficulty_constant=effective_const,
             pressure=analysis.bar_pressures[0],
             bar_pressures=analysis.bar_pressures,
@@ -654,26 +678,33 @@ class TjaGenerator(Star):
             or spec.temperature is not None,
         )
 
+    async def _notify(self, event: AstrMessageEvent, text: str) -> None:
+        try:
+            await asyncio.wait_for(
+                event.send(MessageChain([Comp.Plain(text)])), timeout=5
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("发送谱面生成提示失败，继续制谱。")
+
     async def _generate_chat(
-        self, event: AstrMessageEvent, chart: ChartRequest, options: GenerationOptions
+        self,
+        event: AstrMessageEvent,
+        chart: ChartRequest,
+        options: GenerationOptions,
+        notice_text: str,
     ) -> dict:
         loop = asyncio.get_running_loop()
         notice = None
 
-        async def send_notice() -> None:
-            try:
-                message = MessageChain([Comp.Plain("已开始生成谱面视频，请稍候。")])
-                await asyncio.wait_for(event.send(message), timeout=5)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("发送谱面生成提示失败，继续制谱：%r", exc)
-
         def on_start() -> None:
             # The inference thread holds the model lock. Send on the event loop.
             nonlocal notice
-            notice = asyncio.run_coroutine_threadsafe(send_notice(), loop)
+            notice = asyncio.run_coroutine_threadsafe(
+                self._notify(event, notice_text), loop
+            )
 
         try:
-            return await asyncio.to_thread(
+            return await run_worker(
                 self.model.generate, chart, options, on_start=on_start
             )
         finally:
@@ -685,7 +716,10 @@ class TjaGenerator(Star):
             data = await asyncio.to_thread(HELP_IMAGE.read_bytes)
             await event.send(
                 MessageChain(
-                    [Comp.Image.fromBytes(data), Comp.Plain("\n" + MODEL_HELP)]
+                    [
+                        Comp.Image.fromBytes(data),
+                        Comp.Plain(f"\n{SONG_HELP}\n{MODEL_HELP}"),
+                    ]
                 )
             )
             return True
@@ -709,68 +743,99 @@ class TjaGenerator(Star):
         )
         await event.send(fallback)
 
+    async def _render_chat(self, event, spec: CommandSpec, audio: ChatAudio | None):
+        notice = "已开始生成谱面视频，请稍候。"
+        if isinstance(audio, SongAudio):
+            if audio.full:
+                scope = "整首"
+            else:
+                minutes, seconds = divmod(audio.start, 60)
+                kind = "试听片段" if audio.preview else "推荐片段"
+                scope = (
+                    f"{kind}，从 {minutes}:{seconds:02d} 开始，共 {audio.duration:g} 秒"
+                )
+            notice = f"《{audio.title_hint}》{scope}。{notice}"
+        # Serialize the memory-intensive analysis and shared ONNX session. Admitted
+        # jobs can continue to download or render while the model is busy.
+        async with self.inference_lock:
+            chart, options = await run_worker(self._build_chat_request, spec, audio)
+            result = await self._generate_chat(event, chart, options, notice)
+        del options
+        render_chart = replace(
+            chart,
+            model_run=result["model"],
+            model_version=result.get("model_version", ""),
+            hit_scrolls=tuple(result.get("hit_scrolls", ())),
+        )
+        payload = await run_worker(
+            render_mp4, render_chart, result["bars"], for_chat=True
+        )
+        path = await run_worker(_save_chat_video, self.data_dir, payload)
+        return path, payload
+
+    async def _chat_job(self, event: AstrMessageEvent, raw_args: str, limits: Limits):
+        with TemporaryDirectory(prefix="tja-chat-") as directory:
+            folder = Path(directory)
+            audio = await extract_chat_audio(event, folder, command_args=raw_args)
+            if not raw_args and audio is None:
+                return None if await self._send_help_image(event) else USAGE_TEXT
+
+            spec = parse_tja_command(raw_args, has_audio=audio is not None)
+            reservation = (
+                self.jobs.song(event, limits, clip_only=spec.clip_only)
+                if spec.song_query
+                else nullcontext()
+            )
+            with reservation as plan:
+                if plan:
+                    if plan.notice:
+                        await self._notify(event, plan.notice)
+                    audio = await fetch_song(spec.song_query, folder, plan.clip_seconds)
+                path, payload = await self._render_chat(event, spec, audio)
+                try:
+                    await self._send_video(event, path, payload)
+                except Exception:  # noqa: BLE001
+                    logger.exception("发送太鼓谱面视频失败")
+                    return "谱面视频已生成，但发送失败，请稍后重试。"
+                if plan and isinstance(audio, SongAudio) and audio.full:
+                    try:
+                        await self.jobs.complete(plan)
+                    except OSError:
+                        logger.warning("整首冷却写入失败，本次冷却仅在内存中生效。")
+        return None
+
     @filter.command("tja", alias={"TJA"})
     async def cmd_tja(self, event: AstrMessageEvent):
-        """引用音频发 /tja 自动配谱，/tja <BPM> 生成练习谱。加 模型=C1 试用超车，模型=S1 试用 32 分短连。"""
+        """发 /tja “歌名” 自动生成整首或片段，引用音频发 /tja 配谱，/tja <BPM> 生成练习谱。"""
         event.stop_event()
         raw_args = extract_command_args(getattr(event, "message_str", "") or "")
-        if raw_args.casefold() == "help":
+        if raw_args.casefold() in {"help", "帮助"} or (
+            not raw_args and not has_audio_or_reply(event)
+        ):
             if not await self._send_help_image(event):
                 yield event.plain_result(USAGE_TEXT)
             return
 
-        with TemporaryDirectory(prefix="tja-chat-") as work_dir:
-            try:
-                chat_audio = await extract_chat_audio(event, Path(work_dir))
-                if not raw_args and chat_audio is None:
-                    if not await self._send_help_image(event):
-                        yield event.plain_result(USAGE_TEXT)
-                    return
-
-                spec = parse_tja_command(raw_args, has_audio=chat_audio is not None)
-                chart, options = await asyncio.to_thread(
-                    self._build_chat_request, spec, chat_audio
-                )
-                result = await self._generate_chat(event, chart, options)
-                del options  # Release decoded audio before encoding the full video.
-                render_chart = replace(
-                    chart,
-                    model_run=result["model"],
-                    model_version=result.get("model_version", ""),
-                    hit_scrolls=tuple(result.get("hit_scrolls", ())),
-                )
-                video_bytes = await asyncio.to_thread(
-                    render_mp4, render_chart, result["bars"], for_chat=True
-                )
-                video_path = await asyncio.to_thread(
-                    _save_chat_video, self.data_dir, video_bytes
-                )
-            except (
-                CommandUsageError,
-                ChatAudioError,
-                AudioAnalysisError,
-                ChartConfigError,
-                InferenceBusyError,
-                VideoRenderError,
-            ) as exc:
-                yield event.plain_result(str(exc))
-                return
-            except ImportError:
-                logger.exception("太鼓谱面模型依赖加载失败")
-                yield event.plain_result(
-                    "模型依赖加载失败，请确认插件依赖 ONNX Runtime 和 NumPy 已安装。"
-                )
-                return
-            except Exception:  # noqa: BLE001
-                logger.exception("群聊生成太鼓谱面视频失败")
-                yield event.plain_result("谱面视频生成失败，请查看 AstrBot 日志。")
-                return
-
+        limits = Limits.from_config(self.config)
         try:
-            await self._send_video(event, video_path, video_bytes)
+            with self.jobs.slot(limits):
+                error = await self._chat_job(event, raw_args, limits)
+        except (
+            ChatAudioError,
+            AudioAnalysisError,
+            ChartConfigError,
+            InferenceBusyError,
+            VideoRenderError,
+        ) as exc:
+            error = str(exc)
+        except ImportError:
+            logger.exception("太鼓谱面模型依赖加载失败")
+            error = "模型依赖加载失败，请确认插件依赖 ONNX Runtime 和 NumPy 已安装。"
         except Exception:  # noqa: BLE001
-            logger.exception("发送太鼓谱面视频失败")
-            yield event.plain_result("谱面视频已生成，但发送失败，请稍后重试。")
+            logger.exception("群聊生成太鼓谱面视频失败")
+            error = "谱面视频生成失败，请查看 AstrBot 日志。"
+        if error:
+            yield event.plain_result(error)
 
     async def terminate(self):
         routes = self.context.registered_web_apis

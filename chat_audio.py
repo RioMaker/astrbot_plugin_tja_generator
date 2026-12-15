@@ -85,6 +85,15 @@ _BRACKET_GROUP = re.compile(r"(【[^】]*】|\[[^\]]*\]|（[^）]*）|\([^)]*\))
 _NUMBER_TOKEN = re.compile(r"^\d+(?:\.\d+)?$")
 _HASH_LIKE_STEM = re.compile(r"^[0-9a-f_-]{16,}$", re.IGNORECASE)
 _SUPPORTED_NOTE_DIVISIONS = frozenset({4, 8, 12, 16, 24, 32, 48})
+_SONG_QUOTES = {'"': '"', "'": "'", "“": "”", "‘": "’"}
+_SONG_AUDIO_CONFLICT = "歌名和引用音频只能选一种。请取消引用，或去掉带引号的歌名。"
+
+SONG_HELP = (
+    "按歌名制谱\n"
+    "· /tja “歌名” 默认整首，冷却中提示剩余时间并自动选段。\n"
+    "· /tja “歌名 歌手” 片段 9.5 里 可直接试看片段。\n"
+    '歌名放在最前面，用中英文引号包住。/tja 180 是练习谱，/tja "180" 是搜歌。'
+)
 
 MODEL_HELP = (
     "C1 · 超车\n"
@@ -97,12 +106,12 @@ MODEL_HELP = (
 )
 
 USAGE_TEXT = (
-    "用法：\n"
+    f"{SONG_HELP}\n"
     "· 引用语音/音频：/tja [定数/星级] [【16，24】] [鬼|里] [title=标题]（自动识别 BPM）\n"
     "  Audio8 R2～R4 可加 偏体力、均衡 或 偏复合，以及 温度=0.75\n"
     "  R4 省略 BPM 时自动跟拍，可加 大饼=关闭、克制、自然 或 强调\n"
     "  例：/tja 8.0 【16，24】、/tja 9.5 里 偏复合 温度=0.75\n"
-    "· 无引用音频：/tja <BPM> [定数/星级] [【16，24】] [鬼|里] [title=标题]\n"
+    "· 练习谱：/tja <BPM> [定数/星级] [【16，24】] [鬼|里] [title=标题]\n"
     "  例：/tja 180、/tja 180 8.0 【16，24】\n" + MODEL_HELP
 )
 
@@ -127,6 +136,8 @@ class CommandSpec:
     temperature: float | None = None
     big_style: str | None = None
     specialist: str | None = None
+    song_query: str | None = None
+    clip_only: bool = False
 
     @property
     def base_subdivisions(self):
@@ -192,6 +203,22 @@ def _parse_division_list(inner: str) -> tuple[int, ...]:
 def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
     text = (raw_args or "").strip()
     custom_title: str | None = None
+    song_query = None
+    clip_only = False
+    # Consume the whole title before parsing assignments, note grids or numbers.
+    if text and text[0] in _SONG_QUOTES:
+        if has_audio:
+            raise CommandUsageError(_SONG_AUDIO_CONFLICT)
+        value, closing, rest = text[1:].partition(_SONG_QUOTES[text[0]])
+        if not closing or (rest and not rest[0].isspace()):
+            raise CommandUsageError(
+                "请用成对的引号包住歌名，参数前留空格，例如 /tja “夏祭り” 9.5。"
+            )
+        song_query = " ".join(value.split())
+        if not 1 <= len(song_query) <= 120:
+            raise CommandUsageError("歌名需要 1～120 个字符。")
+        text = rest.strip()
+        has_audio = True
 
     def _capture_title(match: re.Match[str]) -> str:
         nonlocal custom_title
@@ -256,6 +283,13 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
             continue
 
         lower = token.lower()
+        if token == "片段":
+            if song_query is None or clip_only:
+                raise CommandUsageError(
+                    "「片段」只能在带引号的歌名后使用一次，例如 /tja “夏祭り” 片段。"
+                )
+            clip_only = True
+            continue
         if match := re.fullmatch(r"(?:模型|model)[=＝:：](.*)", lower):
             if specialist is not None:
                 raise CommandUsageError("模型参数重复，请只指定一个特化模型。")
@@ -318,6 +352,15 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
             bare_numbers.append(float(token))
             continue
 
+        if (
+            not has_audio
+            and not bare_numbers
+            and bpm is None
+            and not token.startswith(("模型", "model"))
+        ):
+            raise CommandUsageError(
+                "按歌名制谱请给歌名加引号，例如 /tja “夏祭り”。\n" + USAGE_TEXT
+            )
         raise CommandUsageError(f"无法识别参数「{token}」。\n{USAGE_TEXT}")
 
     if allowed_subdivisions is not None:
@@ -341,7 +384,7 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
                 bpm, rating = bare_numbers[0], bare_numbers[1]
             else:
                 raise CommandUsageError(
-                    f"引用音频时无需填写 BPM（会自动识别），直接填写定数即可。\n{USAGE_TEXT}"
+                    f"音频会自动识别 BPM，直接填写定数即可。\n{USAGE_TEXT}"
                 )
         elif len(bare_numbers) >= 2:
             raise CommandUsageError(f"参数过多。\n{USAGE_TEXT}")
@@ -378,6 +421,8 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
         temperature=temperature,
         big_style=big_style,
         specialist=specialist.code if specialist else None,
+        song_query=song_query,
+        clip_only=clip_only,
     )
 
 
@@ -849,13 +894,27 @@ def _find_candidate_in_raw_segments(
     return None
 
 
-async def extract_chat_audio(event: Any, work_dir: Path) -> ChatAudio | None:
-    """Locate and fetch an attached or quoted voice/audio clip from a chat event."""
+def _message_chain(event: Any) -> list:
     getter = getattr(event, "get_messages", None)
     try:
-        chain = list(getter() if callable(getter) else event.message_obj.message)
+        return list(getter() if callable(getter) else event.message_obj.message)
     except Exception:  # noqa: BLE001
-        chain = []
+        return []
+
+
+def has_audio_or_reply(event: Any) -> bool:
+    chain = _message_chain(event)
+    return (
+        any(_component_kind(c) in {"record", "file", "reply"} for c in chain)
+        or _find_reply_id(event, chain) is not None
+    )
+
+
+async def extract_chat_audio(
+    event: Any, work_dir: Path, *, command_args: str = ""
+) -> ChatAudio | None:
+    """Locate and fetch an attached or quoted voice/audio clip from a chat event."""
+    chain = _message_chain(event)
 
     candidate = _find_candidate_in_components(chain)
     reply_id = _find_reply_id(event, chain)
@@ -885,6 +944,8 @@ async def extract_chat_audio(event: Any, work_dir: Path) -> ChatAudio | None:
 
     if candidate is None:
         return None
+    if command_args and command_args[0] in _SONG_QUOTES:
+        raise CommandUsageError(_SONG_AUDIO_CONFLICT)
 
     kind, component, data, sender_name = candidate
     raw_name = str(data.get("name") or data.get("file_name") or data.get("file") or "")

@@ -10,7 +10,8 @@ def visible_schema(schema: Mapping) -> dict:
         if field["type"] == "object"
         else field
         for key, field in schema.items()
-        if not field.get("invisible")
+        # Limit and exemption settings belong to the plugin gear, never a job.
+        if key != "generation" and not field.get("invisible")
     }
 
 
