@@ -468,6 +468,7 @@ class TjaGenerator(Star):
                 bpm=analysis.bpm,
                 offset=analysis.offset,
                 bar_bpms=analysis.bar_bpms,
+                beat_bpms=analysis.beat_bpms,
             )
         if not options.auto_sections:
             return chart, replace(
@@ -679,6 +680,7 @@ class TjaGenerator(Star):
             pressure=analysis.bar_pressures[0],
             bar_pressures=analysis.bar_pressures,
             bar_bpms=analysis.bar_bpms,
+            beat_bpms=analysis.beat_bpms,
         )
         options = GenerationOptions.from_config(
             request_config,

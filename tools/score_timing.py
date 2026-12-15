@@ -1,4 +1,4 @@
-"""Compare the legacy and R4 auto clocks on original and time-warped ESE clips.
+"""Compare fixed and adaptive clocks on original and time-warped ESE clips.
 
 Usage: python -B tools/score_timing.py MODEL_ROOT ESE_ROOT [--split test] [--output PATH]
 Only aggregate counts are exported. No generated music or training is involved.
@@ -74,7 +74,7 @@ def compare(model, ese, split):
         "ramp": np.linspace(0.9, 1.1, BEATS),
         "step": np.repeat([0.9, 1.1], BEATS // 2),
     }
-    stats = {key: np.zeros((2, 3), np.int64) for key in variants}
+    stats = {key: np.zeros((2, 4), np.int64) for key in variants}
     for pcm, bpm in clips(model, ese, split):
         source = 0.08 + np.arange(BEATS + 1) * 60 / bpm
         for key, ratio in variants.items():
@@ -88,12 +88,18 @@ def compare(model, ese, split):
                 )
             for i, follow in enumerate((False, True)):
                 result = analysis.analyze_pcm(sample, SR, follow_tempo=follow)
-                intervals = 60 / np.repeat(result.bar_bpms, 4)[: result.beats]
+                if result.beat_bpms:
+                    intervals = 60 / np.asarray(result.beat_bpms)
+                else:
+                    intervals = 60 / np.repeat(result.bar_bpms, 4)[: result.beats]
                 predicted = np.r_[0, np.cumsum(intervals[:-1])] - result.offset
                 matches = (
                     np.abs(reference[:-1, None] - predicted) <= TOLERANCE_MS / 1000
                 ).sum()
-                stats[key][i] += (matches, len(predicted), BEATS)
+                # The first reference is the cut clip's first known beat.
+                # Matching later beats cannot mask a one-beat error here.
+                aligned = abs(reference[0] - predicted[0]) <= 0.030
+                stats[key][i] += (matches, len(predicted), BEATS, aligned)
     report = {
         "split": split,
         "algorithm_sha256": releases.timing_fingerprint(),
@@ -104,10 +110,14 @@ def compare(model, ese, split):
         "follow": {},
     }
     for key, rows in stats.items():
-        for name, (matches, n, count) in zip(("fixed", "follow"), rows):
+        for name, (matches, n, count, aligned) in zip(("fixed", "follow"), rows):
             if not count:
                 raise ValueError("No eligible clips")
-            report[name][key] = {"matched": int(matches), "predicted": int(n)}
+            report[name][key] = {
+                "matched": int(matches),
+                "predicted": int(n),
+                "first_within_30ms": int(aligned),
+            }
             print(
                 key,
                 name,
@@ -119,6 +129,8 @@ def compare(model, ese, split):
                 count,
                 "beat F1",
                 round(2 * matches / (n + count), 5),
+                "first beat within 30 ms",
+                aligned,
                 flush=True,
             )
     return report

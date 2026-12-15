@@ -139,8 +139,8 @@ class RegistryTests(unittest.TestCase):
     def test_timing_is_scored_separately_per_split(self):
         catalog = self.generator.catalog()
         for key, groups, fixed, follow in (
-            ("benchmark", 78, (997, 2571), (1990, 2552)),
-            ("test_benchmark", 87, (1084, 2837), (2227, 2822)),
+            ("benchmark", 78, (983, 2582), (2196, 2554)),
+            ("test_benchmark", 87, (1072, 2837), (2331, 2824)),
         ):
             with self.subTest(key=key):
                 timing = catalog[key]["timing"]
@@ -156,6 +156,17 @@ class RegistryTests(unittest.TestCase):
                     self.assertAlmostEqual(
                         timing[clock]["ramp"], 2 * matched / (32 * groups + predicted)
                     )
+
+    def test_first_beat_score_counts_clips_separately(self):
+        for path, expected in (
+            (releases.TIMING_SCORES, (71, 72)),
+            (releases.TEST_TIMING_SCORES, (80, 81)),
+        ):
+            raw = json.loads(path.read_bytes())
+            for clock, count in zip(("fixed", "follow"), expected):
+                self.assertEqual(raw[clock]["original"]["first_within_30ms"], count)
+                for item in raw[clock].values():
+                    self.assertLessEqual(item["first_within_30ms"], raw["groups"])
 
     def test_bad_timing_does_not_hide_other_scores_or_prevent_switching(self):
         payload = json.loads(releases.TIMING_SCORES.read_bytes())

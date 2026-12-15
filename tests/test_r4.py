@@ -57,6 +57,7 @@ def chart_for(analysis):
         False,
         ROOT / "pulse.wav",
         bar_bpms=analysis.bar_bpms,
+        beat_bpms=analysis.beat_bpms,
     )
 
 
@@ -130,6 +131,115 @@ class AccentTests(unittest.TestCase):
 
 
 class BeatTrackingTests(unittest.TestCase):
+    def test_fractional_tempo_keeps_first_and_last_beat_aligned(self):
+        pcm, times = changing_rhythm([166.5] * 160, lead=0.41)
+        for follow in (False, True):
+            with self.subTest(follow=follow):
+                chart = chart_for(
+                    audio_analysis.analyze_pcm(pcm, SR, follow_tempo=follow)
+                )
+                self.assertEqual(chart.beats, 160)
+                self.assertAlmostEqual(chart.bpm, 166.5, delta=0.02)
+                self.assertIsNone(chart.beat_bpms)
+                self.assertEqual(len(set(chart.bar_bpms)), 1)
+                actual = [chart.seconds_at(i / 4) - chart.offset for i in range(160)]
+                np.testing.assert_allclose(actual, times[:-1], atol=0.012)
+
+    def test_slightly_louder_eighths_do_not_move_the_phase(self):
+        for lead in (0, 0.41, 1.133):
+            pcm = _render_pulse_track(
+                sr=SR,
+                duration=lead + 48 * 60 / 168,
+                events=[
+                    (lead + (i + slot) * 60 / 168, 0.6 if slot else 0.5, 150, 0.15)
+                    for i in range(48)
+                    for slot in (0, 0.5)
+                ],
+            )
+            for follow in (False, True):
+                with self.subTest(lead=lead, follow=follow):
+                    info = audio_analysis.analyze_pcm(pcm, SR, follow_tempo=follow)
+                    self.assertAlmostEqual(info.offset, -lead, delta=0.012)
+                    self.assertEqual(set(info.bar_bpms), {168})
+
+    def test_confirmed_jump_inside_measure_keeps_both_tempos(self):
+        for start, end, change in ((150, 200, 18), (180, 140, 17), (140, 210, 19)):
+            with self.subTest(start=start, end=end, change=change):
+                pcm, times = changing_rhythm([start] * change + [end] * (40 - change))
+                chart = chart_for(
+                    audio_analysis.analyze_pcm(pcm, SR, follow_tempo=True)
+                )
+                self.assertEqual(chart.beats, 40)
+                self.assertIsNotNone(chart.beat_bpms)
+                self.assertAlmostEqual(chart.bpm_at((change - 1) / 4), start, delta=0.1)
+                self.assertAlmostEqual(chart.bpm_at(change / 4), end, delta=0.1)
+                actual = [chart.seconds_at(i / 4) - chart.offset for i in range(41)]
+                np.testing.assert_allclose(actual, times, atol=0.01)
+                tja = chart.render_tja(["1111"] * chart.measures)
+                self.assertEqual(tja.count("#BPMCHANGE"), 1)
+                prefix, suffix = tja.split("#BPMCHANGE")
+                self.assertTrue(prefix.endswith("," + "\n" + "1" * (change % 4) + "\n"))
+                self.assertEqual(suffix.splitlines()[1], "1" * (4 - change % 4) + ",")
+                self.assertEqual(tja.count(","), chart.measures)
+
+    def test_no_mid_bar_tempo_change_from_one_late_hit_or_a_dropout(self):
+        tempo = import_module(f"{ROOT.name}.tempo")
+        times = 0.25 + np.arange(32) * 0.375
+        supported = np.ones(32, bool)
+        times[14] += 0.075
+        bars, per_beat = tempo._fit_tempos(times, 32, supported)
+        self.assertIsNone(per_beat)
+        self.assertEqual(set(bars), {160})
+        times[14:] = 0.25 + 14 * 0.375 + np.arange(18) * 0.30
+        supported[12:17] = False
+        _, per_beat = tempo._fit_tempos(times, 32, supported)
+        self.assertIsNone(per_beat)
+
+    def test_sub_bar_change_with_compact_bars_scroll_and_partial_tail(self):
+        chart = chart_module.ChartRequest(
+            "audio",
+            "",
+            "test",
+            "Oni",
+            8,
+            150,
+            -0.2,
+            7,
+            "pulse.wav",
+            False,
+            beat_bpms=(150, 150, 200, 200, 200, 120, 120),
+            hit_scrolls=(1, 1.5, 1),
+        )
+        bars = ["12", "2"]
+        tja = chart.render_tja(bars)
+        self.assertIn(
+            "#START\n10\n#BPMCHANGE 200\n#SCROLL 1.5\n2\n#SCROLL 1\n0,\n"
+            "#MEASURE 3/4\n2\n#BPMCHANGE 120\n00,\n#END",
+            tja,
+        )
+        self.assertIn("00\n#BPMCHANGE 200\n00,", chart.blank_tja())
+        self.assertAlmostEqual(chart.duration, 2.7)
+        for p, t in (
+            (0, 0),
+            (0.5, 0.8),
+            (1, 1.4),
+            (1.25, 1.7),
+            (1.75, 2.7),
+            (2.25, 3.7),
+        ):
+            self.assertAlmostEqual(chart.seconds_at(p), t)
+            self.assertAlmostEqual(chart.position_at(t), p)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "hits.wav"
+            with patch.object(video, "_load_hit_sample", return_value=np.ones(1)):
+                video._write_hit_track(path, chart, bars, 6)
+            with wave.open(str(path)) as stream:
+                track = np.frombuffer(stream.readframes(stream.getnframes()), "<i2")
+            np.testing.assert_array_equal(
+                np.flatnonzero(track),
+                np.rint((video.LEAD_IN + np.array([0, 0.8, 1.4])) * video.SAMPLE_RATE),
+            )
+
     def test_ramp_jump_and_offbeat_voice_keep_original_pulse(self):
         for rates, voice, division in (
             ([150] * 16 + [200] * 24, False, 1),
@@ -207,8 +317,9 @@ class BeatTrackingTests(unittest.TestCase):
             )
 
     def test_inference_windows_sample_actual_audio_time(self):
-        pcm, _ = changing_rhythm([150] * 16 + [200] * 24)
+        pcm, _ = changing_rhythm([150] * 18 + [200] * 22)
         chart = chart_for(audio_analysis.analyze_pcm(pcm, SR, follow_tempo=True))
+        self.assertIsNotNone(chart.beat_bpms)
         opts = first8.GenerationOptions("mid", "balanced", 16, 8, 17, audio_pcm=pcm)
         model = audio8.AudioEightModel(releases.ADAPTIVE)
         with patch.object(
@@ -217,7 +328,7 @@ class BeatTrackingTests(unittest.TestCase):
             result = model.generate(chart, opts)
         self.assertEqual(sample.call_count, 2)
         for i, call in enumerate(sample.call_args_list):
-            for k in (0, 1, 47, 191, 192, 383):
+            for k in (0, 1, 47, 191, 192, 215, 216, 217, 239, 383):
                 actual = call.kwargs["times"][k]
                 self.assertAlmostEqual(
                     actual, chart.seconds_at(i * 8 + k / 48) - chart.offset

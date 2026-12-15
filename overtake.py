@@ -80,8 +80,7 @@ class Overtake:
         spacing = 0.75 if constant >= 9 else 1.25
         taken = np.zeros(len(hits), bool)
         counts = np.zeros((chart.measures + 7) // 8, int)
-        bpms = np.asarray(chart.bar_bpms or (chart.bpm,))
-        tempo = bpms[np.minimum(pos.astype(int), len(bpms) - 1)]
+        tempo = [chart.bpm_at(p) for p in pos]
         speeds = calibrated_ratio(scores[:, 1])
         for row in np.argsort(-scores[:, 0], kind="stable"):
             i = idx[row]

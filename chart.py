@@ -277,6 +277,8 @@ class ChartRequest:
     hit_scrolls: tuple[float, ...] = ()
     song_start: int = 0
     song_duration: float | None = None
+    # Only populated when a confirmed tempo change falls inside a measure.
+    beat_bpms: tuple[float, ...] | None = None
 
     @property
     def measures(self) -> int:
@@ -287,8 +289,18 @@ class ChartRequest:
         return self.beats % BEATS_PER_MEASURE or BEATS_PER_MEASURE
 
     @cached_property
-    def bar_starts(self) -> tuple[float, ...]:
-        """Chart seconds, excluding OFFSET. Include one full bar past the last start."""
+    def _tempo_starts(self) -> tuple[float, ...]:
+        """Seconds at each tempo interval, padding the last bar for inference."""
+        if self.beat_bpms:
+            if len(self.beat_bpms) != self.beats:
+                raise ChartConfigError("逐拍速度与总拍数不一致。")
+            starts = [0.0]
+            for i in range(self.measures * BEATS_PER_MEASURE):
+                bpm = self.beat_bpms[min(i, self.beats - 1)]
+                if not math.isfinite(bpm) or bpm <= 0:
+                    raise ChartConfigError("节拍速度应为正数。")
+                starts.append(starts[-1] + 60 / bpm)
+            return tuple(starts)
         if not self.bar_bpms:
             return tuple(i * (240 / self.bpm) for i in range(self.measures + 1))
         starts = [0.0]
@@ -299,16 +311,30 @@ class ChartRequest:
             starts.append(starts[-1] + 240 / bpm)
         return tuple(starts)
 
+    @cached_property
+    def bar_starts(self) -> tuple[float, ...]:
+        if self.beat_bpms:
+            return self._tempo_starts[::BEATS_PER_MEASURE]
+        return self._tempo_starts
+
+    def bpm_at(self, position: float) -> float:
+        rates = self.beat_bpms or self.bar_bpms or (self.bpm,)
+        index = math.floor(position * BEATS_PER_MEASURE if self.beat_bpms else position)
+        return rates[min(max(0, index), len(rates) - 1)]
+
     def seconds_at(self, position: float) -> float:
         """Fractional 4/4 bar to seconds, extrapolating for model padding."""
-        starts = self.bar_starts
-        i = min(max(0, math.floor(position)), self.measures - 1)
+        starts = self._tempo_starts
+        if self.beat_bpms:
+            position *= BEATS_PER_MEASURE
+        i = min(max(0, math.floor(position)), len(starts) - 2)
         return starts[i] + (position - i) * (starts[i + 1] - starts[i])
 
     def position_at(self, seconds: float) -> float:
-        starts = self.bar_starts
-        i = min(max(0, bisect_right(starts, seconds) - 1), self.measures - 1)
-        return i + (seconds - starts[i]) / (starts[i + 1] - starts[i])
+        starts = self._tempo_starts
+        i = min(max(0, bisect_right(starts, seconds) - 1), len(starts) - 2)
+        position = i + (seconds - starts[i]) / (starts[i + 1] - starts[i])
+        return position / BEATS_PER_MEASURE if self.beat_bpms else position
 
     @property
     def duration(self) -> float:
@@ -417,19 +443,41 @@ class ChartRequest:
         last_beats = self.last_measure_beats
         tempo = self.bpm
         for i, bar in enumerate(bars):
-            if self.bar_bpms and i < len(self.bar_bpms) and self.bar_bpms[i] != tempo:
-                tempo = self.bar_bpms[i]
+            rate = self.bpm_at(i)
+            if rate != tempo:
+                tempo = rate
                 measures.append(f"#BPMCHANGE {tempo}")
-            if i == len(bars) - 1 and last_beats != BEATS_PER_MEASURE:
+            beats = last_beats if i == len(bars) - 1 else BEATS_PER_MEASURE
+            if beats != BEATS_PER_MEASURE:
                 measures.append(f"#MEASURE {last_beats}/{BEATS_PER_MEASURE}")
-            if not self.hit_scrolls:
+            changes = {}
+            if self.beat_bpms:
+                start = i * BEATS_PER_MEASURE
+                rates = self.beat_bpms[start : start + beats]
+                if any(b != rate for b in rates):
+                    # Compacted / silent measures can omit beat boundaries. Insert
+                    # only rests, preserving each hit's original fractional position.
+                    stride = beats // math.gcd(len(bar), beats)
+                    bar = "".join(digit + "0" * (stride - 1) for digit in bar)
+                    changes = {
+                        j * len(bar) // beats: rates[j]
+                        for j in range(1, beats)
+                        if rates[j] != rates[j - 1]
+                    }
+            if not (self.hit_scrolls or changes):
                 measures.append(f"{bar},")
                 continue
             # A newline does not end a measure. Restore normal scrolling
             # immediately after the boosted digit, including at bar boundaries.
             start = 0
             for j, digit in enumerate(bar):
-                if digit == "0":
+                if j in changes:
+                    if start < j:
+                        measures.append(bar[start:j])
+                    tempo = changes[j]
+                    measures.append(f"#BPMCHANGE {tempo}")
+                    start = j
+                if digit == "0" or not self.hit_scrolls:
                     continue
                 speed = self.hit_scrolls[hit]
                 hit += 1

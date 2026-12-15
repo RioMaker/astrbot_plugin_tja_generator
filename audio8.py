@@ -265,20 +265,23 @@ class AudioEightModel:
     def windows(self, mel, chart, cond):
         placement = self._runtime[0]
         length = chart.beats * TICKS_PER_BEAT
-        variable = chart.bar_bpms and any(b != chart.bpm for b in chart.bar_bpms)
+        variable = chart.beat_bpms or (
+            chart.bar_bpms and any(b != chart.bpm for b in chart.bar_bpms)
+        )
         for base in range(0, length, TICKS):
             n = min(TICKS, length - base)
             start = base * 5.0 / chart.bpm - chart.offset
             times_at_ticks = None
             local_cond = cond
             if variable:
-                # Interpolate the same bar boundaries exported to TJA. Include
+                # Interpolate the same tempo boundaries exported to TJA. Include
                 # the padding of the last inference window at its final tempo.
                 first = base // CELLS
-                edges = [chart.seconds_at(first + i) for i in range(BARS + 1)]
+                step = TICKS_PER_BEAT if chart.beat_bpms else CELLS
+                ticks = np.arange(0, TICKS + 1, step)
+                edges = [chart.seconds_at(first + i / CELLS) for i in ticks]
                 times_at_ticks = (
-                    np.interp(np.arange(TICKS) / CELLS, np.arange(BARS + 1), edges)
-                    - chart.offset
+                    np.interp(np.arange(TICKS), ticks, edges) - chart.offset
                 )
                 elapsed = chart.seconds_at((base + n) / CELLS) - edges[0]
                 local_cond = cond.copy()
@@ -403,7 +406,7 @@ class AudioEightModel:
                     np.asarray(onsets),
                     options.big_style,
                 )
-                bpms = chart.bar_bpms or (chart.bpm,)
+                bpms = chart.beat_bpms or chart.bar_bpms or (chart.bpm,)
                 changed_hits = np.flatnonzero(original != (colored >= 3)).tolist()
                 diagnostics = {
                     "big_style": options.big_style,

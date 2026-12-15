@@ -108,7 +108,7 @@ ADAPTIVE = replace(
     STABLE,
     id="audio8-r4",
     name="R4 · 复合跟拍",
-    description="沿用 R2 复合配色，依据打距、重音和重复乐句调整大饼，支持按小节跟随变速。",
+    description="沿用 R2 复合配色，依据打距、重音和重复乐句调整大饼，自动跟拍可识别小节内的明显变速。",
     adaptive=True,
 )
 ADAPTIVE_GRU = replace(

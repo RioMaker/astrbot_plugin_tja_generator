@@ -87,7 +87,7 @@ function updateAudioVisibility() {
   }
   byId("audio-version").textContent = version
     ? catalog.warning || (follow
-      ? "生成时自动定位首拍，按小节跟随变速。空白模板沿用手动参数。"
+      ? "自动定位首拍并跟随变速。小节内明显的速度突变可对齐到拍。空白模板沿用手动参数。"
       : showControls
       ? "请按音乐填写 BPM 和偏移。固定种子后，可比较不同配色。"
       : "原版采用固定配色。要调风格和温度，请切换模型版本。")

@@ -12,7 +12,7 @@ from shutil import which
 import numpy as np
 
 from .chart import BEATS_PER_MEASURE
-from .tempo import percussion_flux, track_bars
+from .tempo import beat_phase, percussion_flux, refine_bpm, track_bars
 
 ANALYSIS_SAMPLE_RATE = 22050
 MAX_AUDIO_SECONDS = 180.0
@@ -52,6 +52,7 @@ class AudioAnalysis:
     style: str
     subdivision: str
     truncated: bool = False
+    beat_bpms: tuple[float, ...] | None = None
 
 
 def decode_mono_pcm(
@@ -267,7 +268,8 @@ def _estimate_bpm(onset_env: np.ndarray, fps: float, fallback_bpm: float) -> flo
         return coarse
     lags = np.arange(1, count + 1) * (60 * fps / candidates[:, None])
     scores = np.interp(lags, np.arange(len(acf)), acf).mean(axis=1)
-    return float(candidates[scores.argmax()]) if scores.max() > 0.04 else coarse
+    rough = float(candidates[scores.argmax()]) if scores.max() > 0.04 else coarse
+    return refine_bpm(onset_env, fps, rough)
 
 
 def _estimate_offset_and_beats(
@@ -292,8 +294,6 @@ def _estimate_offset_and_beats(
         active_start = float(times[active_indices[0]])
         active_end = min(duration, float(times[active_indices[-1]]) + 0.25)
 
-    # Smooth onset envelope slightly to tolerate +/- 1 frame jitter during grid scoring.
-    smooth_onset = np.convolve(onset_env, np.array([0.25, 0.5, 0.25]), mode="same")
     fps = (
         1.0 / (times[1] - times[0]) if len(times) > 1 else (ANALYSIS_SAMPLE_RATE / _HOP)
     )
@@ -301,36 +301,20 @@ def _estimate_offset_and_beats(
     best_phase = active_start % beat_sec
     if (
         active_end - active_start >= 0.5 * beat_sec
-        and float(smooth_onset.max(initial=0.0)) > 0
+        and float(onset_env.max(initial=0.0)) > 0
     ):
-        steps = 60
-        best_score = -1.0
-        for idx in range(steps):
-            phase = beat_sec * idx / steps
-            k_start = math.ceil((active_start - phase) / beat_sec)
-            k_end = math.floor((active_end - phase) / beat_sec)
-            if k_end < k_start:
-                continue
-            grid_t = phase + np.arange(k_start, k_end + 1) * beat_sec
-            grid_idx = np.clip(
-                np.rint(grid_t * fps).astype(int), 0, len(smooth_onset) - 1
-            )
-            score = float(smooth_onset[grid_idx].sum())
-            half_t = grid_t + 0.5 * beat_sec
-            half_t = half_t[half_t <= active_end]
-            if len(half_t):
-                half_idx = np.clip(
-                    np.rint(half_t * fps).astype(int), 0, len(smooth_onset) - 1
-                )
-                score += 0.35 * float(smooth_onset[half_idx].sum())
-            if score > best_score:
-                best_score = score
-                best_phase = phase
         # Flux in frame i compares i to i-1. The onset lies in the rising
         # part of its Hann window, later than the frame's start timestamp.
         delay = (_N_FFT + _HOP) / (2 * _HOP * float(fps))
-        best_phase = (best_phase + delay) % beat_sec
-        if best_phase > beat_sec - 0.015:
+        # The first STFT frame has no predecessor. A strong pulse falling away
+        # immediately at sample zero can disambiguate otherwise equal eighths.
+        initial_attack = (
+            len(rms) >= 3 and rms[0] > 0.35 * peak_rms and rms[2] < 0.5 * rms[0]
+        )
+        best_phase = beat_phase(
+            onset_env, fps, beat_sec, delay, active_start, initial_attack=initial_attack
+        )
+        if active_start == 0 and best_phase > beat_sec - 0.015:
             best_phase = 0.0
 
     # Anchor first beat near active_start while staying aligned to best_phase.
@@ -359,19 +343,12 @@ def _estimate_offset_and_beats(
 def _sample_grid_energy(
     smooth_onset: np.ndarray,
     fps: float,
-    start_t: float,
-    bar_beats: int,
-    beat_sec: float,
+    edges: np.ndarray,
     sub_positions: tuple[float, ...],
 ) -> float:
-    if not len(smooth_onset) or bar_beats <= 0:
+    if not len(smooth_onset) or len(edges) < 2:
         return 0.0
-    points = [
-        start_t + (beat + sub) * beat_sec
-        for beat in range(bar_beats)
-        for sub in sub_positions
-    ]
-    arr = np.array(points, dtype=np.float64)
+    arr = edges[:-1, None] + np.diff(edges)[:, None] * sub_positions
     max_t = (len(smooth_onset) - 1) / fps
     arr = arr[(arr >= 0.0) & (arr <= max_t)]
     if not len(arr):
@@ -380,11 +357,10 @@ def _sample_grid_energy(
     return float(smooth_onset[indices].mean())
 
 
-def _offbeat_ratio_slice(peak_times: np.ndarray, t0: float, bpm: float) -> float:
+def _offbeat_ratio_slice(peak_times: np.ndarray, edges: np.ndarray) -> float:
     if len(peak_times) < 3:
         return 0.45
-    beat_sec = 60.0 / bpm
-    phases = ((peak_times - t0) / beat_sec) % 1.0
+    phases = np.interp(peak_times, edges, np.arange(len(edges))) % 1.0
     dist = np.minimum(np.minimum(phases, 1.0 - phases), np.abs(phases - 0.5))
     return float((dist > 0.14).mean())
 
@@ -533,6 +509,7 @@ def _analyze_sections_and_rhythms(
     bpm: float,
     difficulty_constant: float | None,
     bar_bpms: tuple[float, ...] | None = None,
+    beat_bpms: tuple[float, ...] | None = None,
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[int, ...], tuple[str, ...]]:
     measures = (beats + BEATS_PER_MEASURE - 1) // BEATS_PER_MEASURE
     rates = np.asarray(bar_bpms or (bpm,) * measures)
@@ -580,7 +557,13 @@ def _analyze_sections_and_rhythms(
         beat_sec = 60.0 / rates[bar]
         start_t = end_t if bar_bpms else t0 + bar * BEATS_PER_MEASURE * beat_sec
         bar_beats = min(BEATS_PER_MEASURE, beats - bar * BEATS_PER_MEASURE)
-        end_t = start_t + bar_beats * beat_sec
+        if beat_bpms:
+            first = bar * BEATS_PER_MEASURE
+            intervals = 60 / np.asarray(beat_bpms[first : first + bar_beats])
+            edges = start_t + np.r_[0, np.cumsum(intervals)]
+        else:
+            edges = start_t + np.arange(bar_beats + 1) * beat_sec
+        end_t = edges[-1]
         lo = max(0, math.floor(start_t * fps))
         hi = min(len(rms), max(lo + 1, math.ceil(end_t * fps)))
         if lo >= len(rms) or end_t <= 0:
@@ -597,29 +580,21 @@ def _analyze_sections_and_rhythms(
             gaps = np.diff(seg_peaks)
             # Faster than a straight 16th note (0.25 beat) indicates 24th/48th bursts.
             bar_rapid[bar] = float((gaps < 0.21 * beat_sec).mean())
-        bar_offbeat[bar] = _offbeat_ratio_slice(
-            seg_peaks, start_t if bar_bpms else t0, rates[bar]
-        )
+        bar_offbeat[bar] = _offbeat_ratio_slice(seg_peaks, edges)
         seg_cent = centroid[lo:hi]
         bar_centroid_cv[bar] = (
             float(seg_cent.std()) / (float(seg_cent.mean()) + 1.0)
             if len(seg_cent) > 1
             else 0.4
         )
-        bar_q[bar] = _sample_grid_energy(
-            smooth_onset, fps, start_t, bar_beats, beat_sec, (0.0,)
-        )
-        bar_e[bar] = _sample_grid_energy(
-            smooth_onset, fps, start_t, bar_beats, beat_sec, (0.5,)
-        )
+        bar_q[bar] = _sample_grid_energy(smooth_onset, fps, edges, (0.0,))
+        bar_e[bar] = _sample_grid_energy(smooth_onset, fps, edges, (0.5,))
         bar_t12[bar] = _sample_grid_energy(
-            smooth_onset, fps, start_t, bar_beats, beat_sec, (1.0 / 3.0, 2.0 / 3.0)
+            smooth_onset, fps, edges, (1.0 / 3.0, 2.0 / 3.0)
         )
-        bar_s16[bar] = _sample_grid_energy(
-            smooth_onset, fps, start_t, bar_beats, beat_sec, (0.25, 0.75)
-        )
+        bar_s16[bar] = _sample_grid_energy(smooth_onset, fps, edges, (0.25, 0.75))
         bar_s24[bar] = _sample_grid_energy(
-            smooth_onset, fps, start_t, bar_beats, beat_sec, (1.0 / 6.0, 5.0 / 6.0)
+            smooth_onset, fps, edges, (1.0 / 6.0, 5.0 / 6.0)
         )
         if seg_rms < silence_floor:
             silent[bar] = True
@@ -855,6 +830,7 @@ def analyze_pcm(
         t0 = est_t0
     beats = fixed_beats if fixed_beats is not None else est_beats
     bar_bpms = None
+    beat_bpms = None
     if follow_tempo and bpm is None:
         active = np.flatnonzero(rms >= max(0.004, rms.max() * 0.06))
         if len(active):
@@ -870,8 +846,8 @@ def analyze_pcm(
                 fixed_beats,
             )
             if tracked is not None:
-                offset, beats, bar_bpms = tracked
-                t0, resolved_bpm = -offset, bar_bpms[0]
+                offset, beats, bar_bpms, beat_bpms = tracked
+                t0, resolved_bpm = -offset, (beat_bpms or bar_bpms)[0]
 
     bar_pressures, bar_styles, bar_subdivisions, bar_roles = (
         _analyze_sections_and_rhythms(
@@ -885,6 +861,7 @@ def analyze_pcm(
             resolved_bpm,
             difficulty_constant,
             bar_bpms,
+            beat_bpms,
         )
     )
     dominant_style = Counter(bar_styles).most_common(1)[0][0]
@@ -900,6 +877,7 @@ def analyze_pcm(
         bar_subdivisions=bar_subdivisions,
         bar_rhythm_roles=bar_roles,
         bar_bpms=bar_bpms or (resolved_bpm,) * len(bar_pressures),
+        beat_bpms=beat_bpms,
         style=dominant_style,
         subdivision=dominant_subdiv,
         truncated=truncated,

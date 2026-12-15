@@ -355,9 +355,8 @@ def _write_frames(
         # In normal #SCROLL mode each note travels at its own BPM times
         # its multiplier. A later note may enter the frame first.
         hit_times = [chart.seconds_at(p) for p in positions]
-        bpms = chart.bar_bpms or (chart.bpm,)
         velocities = [
-            bpms[min(int(p), len(bpms) - 1)] * speed * PIXELS_PER_BAR / 240
+            chart.bpm_at(p) * speed * PIXELS_PER_BAR / 240
             for p, speed in zip(positions, chart.hit_scrolls, strict=True)
         ]
         lookahead = (lane_width - hit_x + 30) / min(velocities)
@@ -371,13 +370,13 @@ def _write_frames(
 
     measure_count = max(1, len(bars))
     bar_pressures = chart.bar_pressures or (chart.pressure,) * measure_count
-    bar_bpms = chart.bar_bpms or (chart.bpm,) * measure_count
+    steps = BEATS_PER_MEASURE if chart.beat_bpms else 1
     states = [
         (
-            bar_bpms[min(i, len(bar_bpms) - 1)],
-            bar_pressures[min(i, len(bar_pressures) - 1)],
+            chart.bpm_at(i / steps),
+            bar_pressures[min(i // steps, len(bar_pressures) - 1)],
         )
-        for i in range(measure_count)
+        for i in range(chart.beats if chart.beat_bpms else measure_count)
     ]
 
     @lru_cache(maxsize=4)
@@ -395,12 +394,12 @@ def _write_frames(
     for frame in range(frame_count):
         seconds = frame / render_fps - lead_in
         chart_position = chart.position_at(seconds)
-        bar_idx = min(max(0, floor(chart_position)), measure_count - 1)
-        state = states[bar_idx]
+        index = min(max(0, floor(chart_position * steps)), len(states) - 1)
+        state = states[index]
         bg_rgb = background(*state)
-        elapsed = seconds - chart.bar_starts[bar_idx]
-        if bar_idx and elapsed < HUD_FADE_SECONDS and state != states[bar_idx - 1]:
-            previous = background(*states[bar_idx - 1])
+        elapsed = seconds - chart.seconds_at(index / steps)
+        if index and elapsed < HUD_FADE_SECONDS and state != states[index - 1]:
+            previous = background(*states[index - 1])
             image = Image.blend(previous, bg_rgb, elapsed / HUD_FADE_SECONDS)
         else:
             image = bg_rgb.copy()

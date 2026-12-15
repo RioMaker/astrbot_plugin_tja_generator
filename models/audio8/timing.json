@@ -1,35 +1,41 @@
 {
   "split": "val",
-  "algorithm_sha256": "7293f8a5c24b1581a71962b96ae6bd47c00a6fbc6106dd19f59b761c0d6e13f5",
+  "algorithm_sha256": "20e77b31ba9c9d43e8bdb69b22fabea7f3f380bbf7c9ce3c70cb88b06e2e0119",
   "groups": 78,
   "beats": 32,
   "tolerance_ms": 50,
   "fixed": {
     "original": {
-      "matched": 2139,
-      "predicted": 2484
+      "matched": 2276,
+      "predicted": 2484,
+      "first_within_30ms": 71
     },
     "ramp": {
-      "matched": 997,
-      "predicted": 2571
+      "matched": 983,
+      "predicted": 2582,
+      "first_within_30ms": 32
     },
     "step": {
-      "matched": 1347,
-      "predicted": 2508
+      "matched": 1281,
+      "predicted": 2512,
+      "first_within_30ms": 44
     }
   },
   "follow": {
     "original": {
-      "matched": 2232,
-      "predicted": 2506
+      "matched": 2345,
+      "predicted": 2504,
+      "first_within_30ms": 72
     },
     "ramp": {
-      "matched": 1990,
-      "predicted": 2552
+      "matched": 2196,
+      "predicted": 2554,
+      "first_within_30ms": 71
     },
     "step": {
-      "matched": 1910,
-      "predicted": 2557
+      "matched": 2029,
+      "predicted": 2552,
+      "first_within_30ms": 72
     }
   }
 }

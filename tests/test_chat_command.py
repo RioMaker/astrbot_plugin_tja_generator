@@ -724,7 +724,7 @@ class TjaCommandIntegrationTests(unittest.TestCase):
     def test_r4_chat_and_page_share_timing_and_allow_locking(self):
         from test_r4 import SR, changing_rhythm
 
-        pcm, _ = changing_rhythm([150] * 16 + [200] * 16)
+        pcm, _ = changing_rhythm([150] * 18 + [200] * 14)
         folder = self.data_dir / "files" / "audio_files"
         folder.mkdir(parents=True)
         path = folder / "swing.wav"
@@ -747,12 +747,14 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         auto, option = self.plugin._build_chat_request(spec, clip)
         self.assertEqual(option.big_style, "off")
         self.assertGreater(len(set(auto.bar_bpms)), 1)
+        self.assertIsNotNone(auto.beat_bpms)
         self.assertEqual(self.plugin.model.generate(auto, option)["big_after"], 0)
         manual, defaults = self.plugin._build_chat_request(
             chat_audio.parse_tja_command("170 8.5", has_audio=True), clip
         )
         self.assertEqual(defaults.big_style, "restrained")
         self.assertEqual(set(manual.bar_bpms), {170})
+        self.assertIsNone(manual.beat_bpms)
 
         for grid, timing in (("auto", "auto"), ("16", "auto"), ("16", "manual")):
             settings = {
@@ -788,9 +790,11 @@ class TjaCommandIntegrationTests(unittest.TestCase):
             self.assertAlmostEqual(result["duration"], clock.duration)
             if timing == "auto":
                 self.assertEqual(clock.bar_bpms, auto.bar_bpms)
+                self.assertEqual(clock.beat_bpms, auto.beat_bpms)
                 self.assertIn("#BPMCHANGE", result["tja"])
             else:
                 self.assertEqual((clock.bpm, clock.offset), (168, -0.5))
+                self.assertIsNone(clock.beat_bpms)
                 self.assertNotIn("#BPMCHANGE", result["tja"])
         self.plugin.model.switch("audio8-r2", "audio8-r4")
         with self.assertRaises(self.main_mod.InferenceBusyError):
