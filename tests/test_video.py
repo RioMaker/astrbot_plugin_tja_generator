@@ -80,8 +80,9 @@ class PreviewTests(unittest.TestCase):
         peaks = []
         for name, delay in (("don", 0), ("ka", 0.5), ("don", 1), ("ka", 1.5)):
             with wave.open(str(video.HIT_SOUNDS / f"{name}.wav"), "rb") as effect:
+                # Compare only up to the next hit. The ka tail can be longer.
                 reference = np.frombuffer(
-                    effect.readframes(effect.getnframes()), dtype="<i2"
+                    effect.readframes(rate // 2), dtype="<i2"
                 ).astype(np.float64)
             start = round((video.LEAD_IN + delay) * rate)
             played = pcm[start : start + len(reference)]
@@ -99,6 +100,7 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(clip[4:8], b"ftyp")
         self.assertIn(b"avc1", clip)
         self.assertIn(b"mp4a", clip)
+        self.assertNotIn(b"Versilian Community Sample Library", clip)
 
     @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")
     def test_named_clip_starts_with_selected_music_and_no_preview_padding(self):
@@ -173,6 +175,66 @@ class PreviewTests(unittest.TestCase):
                 song_duration=3.0,
             )
             clip = video.render_mp4(chart, ["0", "1020", "0"], for_chat=True)
+        pcm = self._decode_stereo(clip)
+
+        def music_rms(start):
+            # The centered drums (including their tails) cancel in L - R.
+            segment = pcm[round(start * rate) : round((start + 0.1) * rate)]
+            return np.sqrt(np.mean((segment[:, 0] - segment[:, 1]) ** 2))
+
+        # Soft passages keep their original mix level, including after release.
+        quiet = 1300 / 32768 * 0.58 / math.sqrt(2)
+        for start in (0.5, 2.8):
+            self.assertAlmostEqual(music_rms(start), quiet, delta=0.002)
+        self.assertGreater(music_rms(1.6), 4 * quiet)
+        self.assertLess(music_rms(1.6), 0.105)  # Fixed gain gave ~0.38 RMS.
+
+        # Check gain against the actual samples at the expected beat, so a
+        # limiter adding uncompensated lookahead would also fail this check.
+        for seconds, name in ((1.25, "don"), (1.75, "ka")):
+            sound = video._load_hit_sample(
+                video.HIT_SOUNDS / f"{name}.wav", is_custom=False, label=name
+            )
+            start = round(seconds * rate)
+            hit = pcm[start : start + len(sound), 1]
+            gain = np.dot(hit, sound) / np.dot(sound, sound)
+            self.assertAlmostEqual(gain, 0.28 * 1.65, delta=0.055)
+
+    @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")
+    def test_overlapping_roll_is_limited_without_quieting_other_hits(self):
+        import numpy as np
+
+        rate = video.SAMPLE_RATE
+        with tempfile.TemporaryDirectory() as directory:
+            audio = Path(directory) / "silent.wav"
+            don = Path(directory) / "long-don.wav"
+            # Four 200 Hz tails align at 125 ms intervals and exceed full scale.
+            tone = 30000 * np.sin(2 * math.pi * 200 * np.arange(rate // 2) / rate)
+            for path, samples in ((audio, np.zeros(rate * 3)), (don, tone)):
+                with wave.open(str(path), "wb") as sample:
+                    sample.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+                    sample.writeframes(samples.astype("<i2").tobytes())
+            chart = replace(
+                self.chart,
+                beats=12,
+                audio_path=audio,
+                audio_name=audio.name,
+                don_sound_path=don,
+                offset=-0.125,
+                song_duration=3.0,
+            )
+            clip = video.render_mp4(chart, ["1", "11110000", "1"], for_chat=True)
+        pcm = self._decode_stereo(clip)[:, 0]
+        for start in (0.25, 2.25):
+            hit = pcm[round(start * rate) : round((start + 0.1) * rate)]
+            self.assertAlmostEqual(np.sqrt(np.mean(hit**2)), 0.30, delta=0.035)
+        peak = np.max(np.abs(pcm[round(1.52 * rate) : round(1.60 * rate)]))
+        self.assertGreater(peak, 0.8)
+        self.assertLess(peak, 1.0)
+
+    def _decode_stereo(self, clip):
+        import numpy as np
+
         decoded = subprocess.run(
             [
                 which("ffmpeg"),
@@ -191,29 +253,7 @@ class PreviewTests(unittest.TestCase):
             check=True,
             timeout=10,
         )
-        pcm = np.frombuffer(decoded.stdout, dtype="<f4").reshape(-1, 2)
-
-        def music_rms(start):
-            left = pcm[round(start * rate) : round((start + 0.1) * rate), 0]
-            return np.sqrt(np.mean(left**2))
-
-        # Soft passages keep their original mix level, including after release.
-        quiet = 1300 / 32768 * 0.58 / math.sqrt(2)
-        for start in (0.5, 2.8):
-            self.assertAlmostEqual(music_rms(start), quiet, delta=0.002)
-        self.assertGreater(music_rms(1.6), 4 * quiet)
-        self.assertLess(music_rms(1.6), 0.16)  # Fixed gain gave ~0.38 RMS.
-
-        # Check gain against the actual samples at the expected beat, so a
-        # limiter adding uncompensated lookahead would also fail this check.
-        for seconds, name in ((1.25, "don"), (1.75, "ka")):
-            sound = video._load_hit_sample(
-                video.HIT_SOUNDS / f"{name}.wav", is_custom=False, label=name
-            )
-            start = round(seconds * rate)
-            hit = pcm[start : start + len(sound), 1]
-            gain = np.dot(hit, sound) / np.dot(sound, sound)
-            self.assertAlmostEqual(gain, 0.28 * 1.4, delta=0.07)
+        return np.frombuffer(decoded.stdout, dtype="<f4").reshape(-1, 2)
 
     @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")
     def test_reference_audio_uses_offset_and_drums_continue_after_it_ends(self):

@@ -525,7 +525,8 @@ def _write_hit_track(
     duration: float,
     *,
     encoder: str | None = None,
-) -> None:
+) -> float:
+    """Write the PCM track and return the gain needed to undo its headroom."""
     import numpy as np
 
     don_custom = chart.don_sound_path is not None
@@ -555,16 +556,20 @@ def _write_hit_track(
         strength = 0.38 if note in "34" else 0.28
         track[start:stop] += strength * sound[: stop - start]
 
-    # Leave room for the reference music, including when several tails overlap.
-    peak = np.abs(track).max(initial=0.0)
-    if peak > 0.4:
-        track *= 0.4 / peak
+    # Keep the existing headroom for practice and reference previews. The
+    # named-song mixer can restore it safely before its lookahead limiter.
+    restore_gain = max(1.0, float(np.abs(track).max(initial=0.0)) / 0.4)
+    if restore_gain > 1:
+        track /= restore_gain
     with wave.open(str(output), "wb") as recording:
         recording.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
         recording.writeframes(np.rint(track * 32767).astype("<i2").tobytes())
+    return restore_gain
 
 
-def _audio_mix_filter(chart: ChartRequest, audio_start: float) -> str:
+def _audio_mix_filter(
+    chart: ChartRequest, audio_start: float, hit_restore_gain: float
+) -> str:
     if chart.song_duration is None:
         delay = round(max(0, audio_start) * 1000)
         music = f"adelay={delay}:all=1"
@@ -576,10 +581,11 @@ def _audio_mix_filter(chart: ChartRequest, audio_start: float) -> str:
         music = (
             f"atrim=start={chart.song_start}:duration={chart.song_duration:.6f},"
             "asetpts=PTS-STARTPTS,"
-            "acompressor=threshold=0.16:ratio=4:attack=40:release=350:"
+            "acompressor=threshold=0.135:ratio=5:attack=28:release=350:"
             "detection=rms:link=maximum"
         )
-        hit_gain = 1.4
+        # One roll with overlapping tails must not lower every other hit.
+        hit_gain = 1.65 * hit_restore_gain
         # Catch coincident peaks without auto-amplifying or delaying the mix.
         limiter = ",alimiter=limit=0.9:level=0:latency=1"
     return (
@@ -598,6 +604,7 @@ def _encode_command(
     duration: float,
     fps: int,
     *,
+    hit_restore_gain: float,
     for_chat: bool = False,
 ) -> list[str]:
     maxrate, bufsize = _FPS_MAXRATE.get(fps, ("2000k", "4000k"))
@@ -675,7 +682,7 @@ def _encode_command(
     if use_audio:
         command += [
             "-filter_complex",
-            _audio_mix_filter(chart, audio_start),
+            _audio_mix_filter(chart, audio_start, hit_restore_gain),
             "-map",
             "[mix]",
         ]
@@ -686,11 +693,6 @@ def _encode_command(
         "https://github.com/OurTaiko/OurTaikoPlay/blob/"
         "676f0f76451932cdd5503e340f6b1f7e9138ab13/Documentation/multi-art.swift"
     )
-    if chart.don_sound_path is None and chart.ka_sound_path is None:
-        comment += (
-            "\nDrum hits: Versilian Community Sample Library (CC0 1.0)."
-            " https://github.com/sgossner/VCSL"
-        )
     command += [
         "-c:a",
         "aac",
@@ -769,9 +771,18 @@ def render_mp4(
         with TemporaryDirectory(prefix="tja-preview-") as directory:
             output = Path(directory) / "preview.mp4"
             hits = Path(directory) / "hits.wav"
-            _write_hit_track(hits, chart, bars, duration, encoder=encoder)
+            restore_gain = _write_hit_track(
+                hits, chart, bars, duration, encoder=encoder
+            )
             command = _encode_command(
-                encoder, hits, output, chart, duration, fps, for_chat=for_chat
+                encoder,
+                hits,
+                output,
+                chart,
+                duration,
+                fps,
+                hit_restore_gain=restore_gain,
+                for_chat=for_chat,
             )
             _encode(command, chart, bars, frame_count, duration, fps)
             if not 0 < output.stat().st_size <= MAX_VIDEO_BYTES:
