@@ -50,12 +50,15 @@ class OvertakeTests(unittest.TestCase):
 
     def test_ranking_is_repeatable_and_all_original_hits_are_preserved(self):
         base = self.router.generate(self.chart, self.options)
-        options = replace(self.options, specialist="c1")
+        options = replace(self.options, specialist="超车")
         result = self.router.generate(self.chart, options)
         self.assertEqual(result, self.router.generate(self.chart, options))
         self.assertEqual(self.router.generate(self.chart, self.options), base)
         self.assertEqual(result["base_model"], base["model"])
         self.assertEqual(result["model_version"], "C1")
+        self.assertEqual(
+            video._model_watermark(result["model"], result["model_version"]), "超车"
+        )
         self.assertEqual(result["bars"], base["bars"])
         self.assertEqual(result["hits"], base["hits"])
         self.assertTrue(result["overtake_hits"])
@@ -151,7 +154,7 @@ class OvertakeTests(unittest.TestCase):
         with patch.object(
             overtake, "load_cpu_session", side_effect=ValueError("checksum")
         ):
-            with self.assertRaisesRegex(chart_module.ChartConfigError, "C1"):
+            with self.assertRaisesRegex(chart_module.ChartConfigError, "「超车」"):
                 self.router.generate(self.chart, replace(self.options, specialist="C1"))
             self.assertTrue(self.router.generate(self.chart, self.options)["hits"])
         with self.assertRaises(chart_module.ChartConfigError):

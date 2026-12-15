@@ -209,7 +209,7 @@ class TjaGenerator(Star):
         config = apply_page_settings(self.config, self.page_schema, settings)
         parameters = {**payload, **settings.get("chart", {})}
         if "specialist" in payload:
-            parameters["specialist"] = specialist_for(payload["specialist"]).code
+            parameters["specialist"] = specialist_for(payload["specialist"]).name
         return config, parameters
 
     async def _read_request(self, config: Mapping, parameters: Mapping) -> ChartRequest:

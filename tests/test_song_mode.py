@@ -50,7 +50,7 @@ class SongParserTests(unittest.TestCase):
             self.assertIsNone(spec.bpm)
             self.assertFalse(spec.clip_only)
         spec = chat_audio.parse_tja_command(
-            '“鬼 片段 (Live) title=曲名” 片段 9.5 里 【16，32】 模型=S1 偏复合 温度=0.8 title="片段 2026"',
+            '“鬼 片段 (Live) title=曲名” 片段 9.5 里 【16，32】 模型=滚奏 偏复合 温度=0.8 title="片段 2026"',
             has_audio=False,
         )
         self.assertEqual(spec.song_query, "鬼 片段 (Live) title=曲名")
@@ -60,7 +60,7 @@ class SongParserTests(unittest.TestCase):
             (spec.course, spec.level, spec.difficulty_constant), ("Edit", 9, 9.5)
         )
         self.assertEqual(
-            (spec.specialist, spec.style, spec.temperature), ("S1", "complex", 0.8)
+            (spec.specialist, spec.style, spec.temperature), ("滚奏", "complex", 0.8)
         )
         self.assertEqual(spec.allowed_subdivisions, (16, 32))
         for args, audio in [('180 title="歌曲名"', False), ("title=“歌曲名”", True)]:
@@ -79,7 +79,7 @@ class SongParserTests(unittest.TestCase):
             ("片段", True),
             ("歌名", False),
             ('"一" "二"', False),
-            ('"一" 模型=C1 【32】', False),
+            ('"一" 模型=超车 【32】', False),
         ]:
             with (
                 self.subTest(args=args),

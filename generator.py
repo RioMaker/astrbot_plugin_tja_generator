@@ -22,7 +22,7 @@ class ChartGenerator:
     def __init__(self, data_dir: Path | None = None):
         self._lock = Lock()
         self._parameters = FirstEightModel()
-        self._specialists = {item.code: item() for item in SPECIALISTS}
+        self._specialists = {item.name: item() for item in SPECIALISTS}
         self._file = None if data_dir is None else data_dir / "audio8-selection.json"
         self._audio, self._warning, self._pinned = self._restore()
         try:
@@ -137,7 +137,7 @@ class ChartGenerator:
                 model = self._audio
             specialist = None
             if options.specialist is not None:
-                specialist = self._specialists[specialist_for(options.specialist).code]
+                specialist = self._specialists[specialist_for(options.specialist).name]
             if on_start is not None:
                 on_start()
             result = model.generate(chart, options)

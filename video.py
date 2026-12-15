@@ -20,6 +20,7 @@ from .chart import (
 from .chart import (
     notes_in_bars as _notes_in_bars,
 )
+from .specialists import SPECIALISTS
 
 if TYPE_CHECKING:
     from PIL import Image, ImageDraw, ImageFont
@@ -126,12 +127,13 @@ def _note_sprites(disc: Image.Image) -> dict[str, tuple[Image.Image, Image.Image
 
 
 def _model_watermark(run: str, release: str = "") -> str:
+    for model in SPECIALISTS:
+        if run == model.run:
+            return model.name
     match = re.fullmatch(r"(\d{8}-\d{6})-(.+)", run)
     if not match:
         return run
     version, name = match.groups()
-    if re.fullmatch(r"[A-Z][1-9][0-9]*", release):
-        return f"{release}  ·  {version}"
     if release == name:
         return f"{name.capitalize()}  ·  {version}"
     edition = (

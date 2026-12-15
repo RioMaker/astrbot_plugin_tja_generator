@@ -45,7 +45,7 @@ class Swift32Tests(unittest.TestCase):
                 )
                 self.assertGreater(report["generation"]["adjacent_32"], 0)
         base = self.router.generate(self.chart, self.options)
-        options = replace(self.options, specialist=model.code)
+        options = replace(self.options, specialist=model.name)
         enhanced = self.router.generate(self.chart, options)
         self.assertEqual(enhanced, self.router.generate(self.chart, options))
         self.assertEqual(self.router.generate(self.chart, self.options), base)
@@ -54,7 +54,7 @@ class Swift32Tests(unittest.TestCase):
         self.assertEqual(enhanced["tja"], self.chart.render_tja(enhanced["bars"]))
         self.assertEqual(
             video._model_watermark(enhanced["model"], enhanced["model_version"]),
-            "S1  ·  " + model.run[:15],
+            "滚奏",
         )
 
     def test_exact_mixed_grid_tail_timing_and_changed_hit_indices(self):
@@ -113,7 +113,7 @@ class Swift32Tests(unittest.TestCase):
         with patch.object(
             swift, "load_cpu_session", side_effect=ValueError("checksum")
         ):
-            with self.assertRaisesRegex(error, "S1"):
+            with self.assertRaisesRegex(error, "「滚奏」"):
                 self.router.generate(self.chart, replace(self.options, specialist="S1"))
             self.assertTrue(self.router.generate(self.chart, self.options)["hits"])
         self.assertEqual(self.router.audio_release.id, "audio8-r2")

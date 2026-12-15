@@ -96,13 +96,11 @@ SONG_HELP = (
 )
 
 MODEL_HELP = (
-    "C1 · 超车\n"
-    "引用音频 /tja 9.5 模型=C1，练习谱 /tja 180 9.5 模型=C1。\n"
-    "仅改变音符滚动速度，保留原节奏和鼓色。\n"
-    "S1 · 32 分短连\n"
-    "加 模型=S1 或 model=s1，仅本次生效。\n"
-    "引用音频 /tja 9.5 模型=S1，练习谱 /tja 180 9.5 模型=S1。\n"
-    "可省略音符限制，填写时须含 32，如【16，32】。"
+    "特化模型（仅本次生效）\n"
+    "· 超车只改变音符滚动速度，保留原节奏和鼓色。\n"
+    "  引用音频 /tja 9.5 模型=超车，练习谱 /tja 180 9.5 模型=超车。\n"
+    "· 滚奏会加入 32 分短连。可省略音符限制，填写时须含 32，如【16，32】。\n"
+    "  引用音频 /tja 9.5 模型=滚奏，练习谱 /tja 180 9.5 模型=滚奏。"
 )
 
 USAGE_TEXT = (
@@ -189,12 +187,12 @@ def _parse_division_list(inner: str) -> tuple[int, ...]:
         cleaned = re.sub(r"分(?:音符)?$", "", part)
         if not cleaned.isdigit():
             raise CommandUsageError(
-                f"无法识别音符限制「{part}」，支持 4、8、12、16、24、48，S1 可用 32。"
+                f"无法识别音符限制「{part}」，支持 4、8、12、16、24、48，「滚奏」可用 32。"
             )
         value = int(cleaned)
         if value not in _SUPPORTED_NOTE_DIVISIONS:
             raise CommandUsageError(
-                f"不支持 {value} 分音符限制，支持 4、8、12、16、24、48，S1 可用 32。"
+                f"不支持 {value} 分音符限制，支持 4、8、12、16、24、48，「滚奏」可用 32。"
             )
         divisions.append(value)
     return tuple(sorted(set(divisions)))
@@ -366,10 +364,10 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
     if allowed_subdivisions is not None:
         required = specialist.required_division if specialist else None
         if 32 in allowed_subdivisions and required != 32:
-            raise CommandUsageError("32 分音符仅支持特化模型 S1，请用 模型=S1。")
+            raise CommandUsageError("只有「滚奏」支持 32 分音符，请加上 模型=滚奏。")
         if required and required not in allowed_subdivisions:
             raise CommandUsageError(
-                f"{specialist.code} 的音符限制须包含 {required}，请用【16，{required}】或省略限制。"
+                f"「{specialist.name}」的音符限制须包含 {required}，请用【16，{required}】或省略限制。"
             )
 
     if has_audio:
@@ -420,7 +418,7 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
         style=style,
         temperature=temperature,
         big_style=big_style,
-        specialist=specialist.code if specialist else None,
+        specialist=specialist.name if specialist else None,
         song_query=song_query,
         clip_only=clip_only,
     )

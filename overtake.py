@@ -1,4 +1,4 @@
-"""C-series specialist for overtaking notes in normal TJA scrolling."""
+"""Specialist for overtaking notes in normal TJA scrolling."""
 
 from __future__ import annotations
 
@@ -43,9 +43,9 @@ def calibrated_ratio(log2_ratio):
 
 
 class Overtake:
-    code = "C1"
-    name = f"{code} · 超车"
-    aliases = ("超车",)
+    name = "超车"
+    version = "C1"
+    aliases = ("c1",)
     required_division = None
     description = "用 #SCROLL 让快音符追过慢音符，保留原有节奏和鼓色。"
     run = "20261214-162805-overtake"
@@ -58,7 +58,7 @@ class Overtake:
             return load_cpu_session(self.weights, self.sha256)
         except (OSError, ValueError) as exc:
             raise ChartConfigError(
-                f"{self.code} 模型文件缺失或校验失败。请联系管理员，或去掉模型参数。"
+                f"「{self.name}」模型文件缺失或校验失败。请联系管理员，或去掉模型参数。"
             ) from exc
 
     def _predict(self, chart, bars, constant):
@@ -72,7 +72,7 @@ class Overtake:
             return scrolls
         (scores,) = network.run(None, {"pairs": features})
         if scores.shape != (len(idx), 2) or not np.isfinite(scores).all():
-            raise ChartConfigError(f"{self.code} 模型输出异常，请联系管理员。")
+            raise ChartConfigError(f"「{self.name}」模型输出异常，请联系管理员。")
 
         # Prefer high-scoring pairs. Limit the frequency independently in
         # each eight-bar window and keep space even across window boundaries.
@@ -114,7 +114,7 @@ class Overtake:
             base_version=result.get("model_version"),
             model=self.run,
             model_name=self.name,
-            model_version=self.code,
+            model_version=self.version,
             overtake_hits=hits,
             hit_scrolls=rendered.hit_scrolls,
             tja=rendered.render_tja(result["bars"]),

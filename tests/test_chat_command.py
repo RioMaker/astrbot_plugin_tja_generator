@@ -306,26 +306,32 @@ def _restore_astrbot_stubs(saved):
 class CommandParserTests(unittest.TestCase):
     def test_model_is_an_explicit_request_only_allowlist(self):
         for audio, args in (
+            (False, "180 9.5 模型=滚奏 【32】"),
+            (True, "model=滚奏 9.5 【16，32】"),
             (False, '180 9.5 【32】 模型＝S1 title="model=R1"'),
             (True, "9.5 里 MODEL=s1 【16，32】 偏复合"),
             (False, "180 9.5 模型=雨燕 【32】"),
             (True, "model=Swift32 9.5 【16，32】"),
         ):
             spec = chat_audio.parse_tja_command(args, has_audio=audio)
-            self.assertEqual(spec.specialist, "S1")
+            self.assertEqual(spec.specialist, "滚奏")
             self.assertIn(32, spec.allowed_subdivisions)
             self.assertEqual(spec.base_subdivisions, (16,))
         for args, audio in (
+            ("180 model=超车", False),
             ("180 模型=C1", False),
             ("9.5 model=c1 【16，24】", True),
             ("模型=超车", True),
         ):
             spec = chat_audio.parse_tja_command(args, has_audio=audio)
-            self.assertEqual(spec.specialist, "C1")
+            self.assertEqual(spec.specialist, "超车")
         self.assertIsNone(
-            chat_audio.parse_tja_command("title=模型=S1", has_audio=True).specialist
+            chat_audio.parse_tja_command("title=模型=滚奏", has_audio=True).specialist
         )
         for item in (
+            "滚奏1",
+            "超车2",
+            "超车 模型=滚奏",
             "R1",
             "S",
             "S01",
@@ -352,6 +358,21 @@ class CommandParserTests(unittest.TestCase):
                 self.assertRaises(chat_audio.CommandUsageError),
             ):
                 chat_audio.parse_tja_command("模型=" + item, has_audio=True)
+
+    def test_specialist_help_and_errors_use_only_public_names(self):
+        for args, hint in (
+            ("【32】", "模型=滚奏"),
+            ("模型=超车 【32】", "模型=滚奏"),
+            ("模型=S1 【16】", "「滚奏」"),
+            ("模型=未知", "滚奏、超车"),
+            ("【21】", "「滚奏」"),
+        ):
+            with self.subTest(args=args):
+                with self.assertRaises(chat_audio.CommandUsageError) as caught:
+                    chat_audio.parse_tja_command(args, has_audio=True)
+                self.assertIn(hint, str(caught.exception))
+                self.assertNotRegex(str(caught.exception), r"C1|S1")
+        self.assertNotRegex(chat_audio.USAGE_TEXT, r"C1|S1")
 
     def test_style_and_temperature_are_audio_only(self):
         for token, style in (
@@ -859,8 +880,10 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         self.assertTrue(event.stopped)
         self.assertEqual(len(event.sent), 1)
         self.assertEqual(len(event.sent[0].chain), 2)
-        self.assertIn("模型=S1", event.sent[0].chain[1].text)
-        self.assertNotIn("雨燕", event.sent[0].chain[1].text)
+        help_text = event.sent[0].chain[1].text
+        self.assertIn("模型=超车", help_text)
+        self.assertIn("模型=滚奏", help_text)
+        self.assertNotRegex(help_text, r"(?i)C1|S1|雨燕|swift32")
         image = event.sent[0].chain[0]
         self.assertIsInstance(image, Image)
         self.assertEqual(image.data, expected)
@@ -900,7 +923,7 @@ class TjaCommandIntegrationTests(unittest.TestCase):
                 if audio
                 else []
             )
-            command = "/tja 180 10.5 【16，32】 模型=S1"
+            command = "/tja 180 10.5 【16，32】 模型=滚奏"
             if audio:
                 command += " 大饼=关闭"
             event = _FakeEvent(command, chain=chain)
@@ -919,7 +942,7 @@ class TjaCommandIntegrationTests(unittest.TestCase):
                 if audio:
                     self.assertTrue(set("".join(bars)) <= set("012"))
                 self.assertEqual(saved.read_bytes(), pin)
-            event = _FakeEvent("/tja 180 9.5 【16】 模型=C1", chain=chain)
+            event = _FakeEvent("/tja 180 9.5 【16】 模型=超车", chain=chain)
             with patch.object(
                 self.main_mod, "render_mp4", return_value=b"mp4"
             ) as render:

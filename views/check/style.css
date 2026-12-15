@@ -292,7 +292,7 @@ dialog p { font-size: .9rem; color: var(--muted); margin: .8rem 0; }
 .history { border-top: 3px solid var(--accent); }
 .explain, .release p { font-size: .88rem; color: var(--muted); }
 .explain { margin-top: .55rem; }
-#release-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem; margin-top: 1rem; }
+.release-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem; margin-top: 1rem; }
 .release {
   display: flex; flex-direction: column; gap: .62rem; padding: 1rem; border-radius: .75rem;
   min-width: 0; border: 1px solid var(--border); background: var(--surface);
@@ -330,7 +330,7 @@ dialog p { font-size: .9rem; color: var(--muted); margin: .8rem 0; }
   .page-heading { justify-content: space-between; padding: .8rem 0; }
   #default-actions { width: 100%; justify-content: end; }
   #dirty { margin-right: auto; }
-  #release-list { grid-template-columns: 1fr; }
+  .release-list { grid-template-columns: 1fr; }
   #score-table th, #score-table td { padding: .55rem .45rem; font-size: .81rem; }
   #score-table th:first-child { position: sticky; left: 0; background: var(--panel); }
   .workspace { grid-template-columns: minmax(0, 1fr); }

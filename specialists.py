@@ -4,13 +4,15 @@ from .chart import ChartConfigError
 from .overtake import Overtake
 from .swift32 import Swift32
 
+# Register one active implementation per name. Old spellings select that same
+# implementation, never a version chosen by the caller.
 SPECIALISTS = (Swift32, Overtake)
 
 
 def specialist_for(value: object):
     if isinstance(value, str):
         for model in SPECIALISTS:
-            if value.casefold() in (model.code.casefold(), *model.aliases):
+            if value.casefold() in (model.name.casefold(), *model.aliases):
                 return model
     names = "、".join(model.name for model in SPECIALISTS)
     raise ChartConfigError(
@@ -21,8 +23,9 @@ def specialist_for(value: object):
 def specialist_catalog():
     return [
         {
-            "code": m.code,
+            "code": m.name,  # Selection value for existing WebUI clients.
             "name": m.name,
+            "version": m.version,
             "description": m.description,
             "run": m.run,
             "sha256": m.sha256,

@@ -184,6 +184,17 @@ function showModels(data) {
   for (const model of extras) specialist.add(new Option(model.name, model.code));
   if (extras.some(item => item.code === previous)) specialist.value = previous;
   byId("specialist-field").hidden = !extras.length;
+  byId("specialist-versions").hidden = !extras.length;
+  const specialistList = byId("specialist-list");
+  specialistList.replaceChildren();
+  for (const model of extras) {
+    const card = node("article", "", "release");
+    const details = node("details", "");
+    details.append(node("summary", "当前版本、训练批次与 SHA-256"),
+      node("code", model.version + " · " + model.run), node("code", model.sha256));
+    card.append(node("h3", model.name), node("p", model.description), details);
+    specialistList.append(card);
+  }
   byId("active-release").textContent = "Audio8 " + active.name + (data.pinned ? " · 已固定" : "");
   cancelSwitch();
   const list = byId("release-list");
@@ -573,8 +584,7 @@ form.addEventListener("submit", async (event) => {
         " " + generated.big_before + " → " + generated.big_after + "（调整 " + generated.big_changed + " 打）";
     }
     generationDetails.title = generated.base_model
-      ? generated.model_version + " · 训练批次 " + generated.model.split("-").slice(0, 2).join("-") +
-        " · 基础模型 " + generated.base_model + " " + (generated.base_version || "")
+      ? modelName + " · 基础模型 " + (generated.base_model.endsWith("-audio8") ? "Audio8" : "First8")
       : "模型 " + generated.model;
     generationDetails.hidden = false;
     downloadGeneratedButton.hidden = false;

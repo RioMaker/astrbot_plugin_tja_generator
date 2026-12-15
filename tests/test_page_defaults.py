@@ -46,10 +46,11 @@ class PageDefaultTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_specialist_is_separate_from_releases_and_page_defaults(self):
         catalog = await self.plugin.models()
-        names = {m["code"]: m["name"] for m in catalog["specialists"]}
-        self.assertEqual(names["S1"], "S1 · 32 分短连")
-        self.assertEqual(names["C1"], "C1 · 超车")
-        self.assertNotIn("swift32", names)
+        models = {m["code"]: m for m in catalog["specialists"]}
+        self.assertEqual(set(models), {"滚奏", "超车"})
+        for name, version in (("滚奏", "S1"), ("超车", "C1")):
+            self.assertEqual(models[name]["name"], name)
+            self.assertEqual(models[name]["version"], version)
         self.assertNotIn("S1", {m["id"] for m in catalog["versions"]})
         settings = {
             "model": {"seed": 17, "subdivision": "16"},
@@ -58,16 +59,23 @@ class PageDefaultTests(unittest.IsolatedAsyncioTestCase):
         payload = {"settings": settings, "render_video": False}
         generate = self.plugin.generate
         main = await self.post(generate, payload)
-        other = await self.post(generate, dict(payload, specialist="S1"))
+        other = await self.post(generate, dict(payload, specialist="滚奏"))
         self.assertEqual(other["base_model"], main["model"])
         self.assertEqual(other["model_version"], "S1")
-        self.assertEqual(other["model_name"], names["S1"])
-        self.assertEqual(
-            other, await self.post(generate, dict(payload, specialist="swift32"))
-        )
+        self.assertEqual(other["model_name"], "滚奏")
+        self.assertEqual(other["model"], models["滚奏"]["run"])
+        for alias in ("S1", "swift32", "雨燕"):
+            self.assertEqual(
+                other, await self.post(generate, dict(payload, specialist=alias))
+            )
         self.assertGreater(other["added_32"], 0)
         self.assertEqual(other["hits"], main["hits"] + other["added_32"])
-        fast = await self.post(generate, dict(payload, specialist="C1"))
+        fast = await self.post(generate, dict(payload, specialist="超车"))
+        self.assertEqual(
+            fast, await self.post(generate, dict(payload, specialist="C1"))
+        )
+        self.assertEqual(fast["model_name"], "超车")
+        self.assertEqual(fast["model"], models["超车"]["run"])
         self.assertEqual(fast["model_version"], "C1")
         self.assertEqual(fast["base_model"], main["model"])
         self.assertEqual(fast["hits"], main["hits"])
@@ -75,7 +83,9 @@ class PageDefaultTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(fast["overtake_hits"])
         self.assertNotIn("hit_scrolls", fast)
         with patch.object(self.main, "render_mp4", return_value=b"mp4") as render:
-            await self.post(generate, dict(payload, specialist="C1", render_video=True))
+            await self.post(
+                generate, dict(payload, specialist="超车", render_video=True)
+            )
             chart, bars = render.call_args.args
             self.assertEqual(chart.render_tja(bars), fast["tja"])
         self.assertEqual(main, await self.post(generate, payload))
@@ -83,7 +93,7 @@ class PageDefaultTests(unittest.IsolatedAsyncioTestCase):
             bad = await self.post(generate, dict(payload, specialist=value))
             self.assertEqual(bad["status"], 400)
         self.assertEqual(
-            (await self.save({"specialist": "S1"}, await self.read()))["status"],
+            (await self.save({"specialist": "滚奏"}, await self.read()))["status"],
             400,
         )
         self.assertEqual(self.config, self.initial)

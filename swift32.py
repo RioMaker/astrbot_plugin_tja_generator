@@ -51,10 +51,9 @@ def _expanded(chart: ChartRequest, bars: list[str]) -> np.ndarray:
 
 
 class Swift32:
-    # Swift, generation 1. The public code is independent of the training archive.
-    code = "S1"
-    name = f"{code} · 32 分短连"
-    aliases = ("swift32", "雨燕")
+    name = "滚奏"
+    version = "S1"
+    aliases = ("s1", "swift32", "雨燕")
     required_division = 32
     description = "按前后鼓点加入 32 分短连，实际难度可能升高。"
     run = "20261214-151221-swift32"
@@ -67,7 +66,7 @@ class Swift32:
             return load_cpu_session(self.weights, self.sha256)
         except (OSError, ValueError) as exc:
             raise ChartConfigError(
-                f"{self.code} 模型文件缺失或校验失败。请联系管理员，或去掉模型参数。"
+                f"「{self.name}」模型文件缺失或校验失败。请联系管理员，或去掉模型参数。"
             ) from exc
 
     def _predict(self, grid: np.ndarray, constant: float) -> np.ndarray:
@@ -90,7 +89,7 @@ class Swift32:
             return pos
         (logits,) = network.run(None, {"rhythm": features[mask]})
         if logits.shape != (len(pos), 2) or not np.isfinite(logits).all():
-            raise ChartConfigError(f"{self.code} 模型输出异常，请联系管理员。")
+            raise ChartConfigError(f"「{self.name}」模型输出异常，请联系管理员。")
         # The classifier was trained with balanced classes. This deliberately
         # favors 32nds over their very low prevalence in the source charts.
         rate = np.clip((constant - 4) * 0.025, 0.03, 0.15)
@@ -132,7 +131,7 @@ class Swift32:
             base_version=result.get("model_version"),
             model=self.run,
             model_name=self.name,
-            model_version=self.code,
+            model_version=self.version,
             added_32=len(added),
             added_hits=np.searchsorted(after, np.sort(added)).tolist(),
             bars=bars,
