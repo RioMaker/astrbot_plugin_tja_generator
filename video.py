@@ -564,6 +564,32 @@ def _write_hit_track(
         recording.writeframes(np.rint(track * 32767).astype("<i2").tobytes())
 
 
+def _audio_mix_filter(chart: ChartRequest, audio_start: float) -> str:
+    if chart.song_duration is None:
+        delay = round(max(0, audio_start) * 1000)
+        music = f"adelay={delay}:all=1"
+        hit_gain = 1
+        limiter = ""
+    else:
+        # Measure only the selected music, never the hits. Link the channels so
+        # a loud passage on one side cannot shift the stereo image.
+        music = (
+            f"atrim=start={chart.song_start}:duration={chart.song_duration:.6f},"
+            "asetpts=PTS-STARTPTS,"
+            "acompressor=threshold=0.16:ratio=4:attack=40:release=350:"
+            "detection=rms:link=maximum"
+        )
+        hit_gain = 1.4
+        # Catch coincident peaks without auto-amplifying or delaying the mix.
+        limiter = ",alimiter=limit=0.9:level=0:latency=1"
+    return (
+        "[1:a:0]pan=stereo|c0=c0|c1=c0[hits];"
+        f"[2:a:0]{music}[music];"
+        f"[hits][music]amix=inputs=2:duration=first:weights='{hit_gain} 0.58':"
+        f"normalize=0{limiter}[mix]"
+    )
+
+
 def _encode_command(
     encoder: str,
     hits: Path,
@@ -647,18 +673,9 @@ def _encode_command(
             "0",
         ]
     if use_audio:
-        delay = round(max(0, audio_start) * 1000)
-        trim = ""
-        if chart.song_duration is not None:
-            trim = f"atrim=start={chart.song_start}:duration={chart.song_duration:.6f},asetpts=PTS-STARTPTS,"
         command += [
             "-filter_complex",
-            (
-                "[1:a:0]pan=stereo|c0=c0|c1=c0[hits];"
-                f"[2:a:0]{trim}adelay={delay}:all=1[music];"
-                "[hits][music]amix=inputs=2:duration=first:weights='1 0.58':"
-                "normalize=0[mix]"
-            ),
+            _audio_mix_filter(chart, audio_start),
             "-map",
             "[mix]",
         ]

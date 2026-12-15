@@ -151,6 +151,71 @@ class PreviewTests(unittest.TestCase):
             self.assertGreater(np.max(signal[-rate // 10 :]), 1000)
 
     @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")
+    def test_named_song_controls_loud_music_but_keeps_quiet_parts_and_timed_hits(self):
+        import numpy as np
+
+        rate = video.SAMPLE_RATE
+        # Music only on the left lets us measure the centered drums separately.
+        tone = np.sin(2 * math.pi * 440 * np.arange(rate) / rate)
+        samples = np.zeros((3 * rate, 2), dtype="<i2")
+        samples[:, 0] = np.concatenate([tone * amp for amp in (1300, 30000, 1300)])
+        with tempfile.TemporaryDirectory() as directory:
+            audio = Path(directory) / "song.wav"
+            with wave.open(str(audio), "wb") as sample:
+                sample.setparams((2, 2, rate, 0, "NONE", "not compressed"))
+                sample.writeframes(samples.tobytes())
+            chart = replace(
+                self.chart,
+                beats=12,
+                audio_path=audio,
+                audio_name=audio.name,
+                offset=-0.25,
+                song_duration=3.0,
+            )
+            clip = video.render_mp4(chart, ["0", "1020", "0"], for_chat=True)
+        decoded = subprocess.run(
+            [
+                which("ffmpeg"),
+                "-v",
+                "error",
+                "-i",
+                "pipe:0",
+                "-map",
+                "0:a:0",
+                "-f",
+                "f32le",
+                "pipe:1",
+            ],
+            input=clip,
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+        pcm = np.frombuffer(decoded.stdout, dtype="<f4").reshape(-1, 2)
+
+        def music_rms(start):
+            left = pcm[round(start * rate) : round((start + 0.1) * rate), 0]
+            return np.sqrt(np.mean(left**2))
+
+        # Soft passages keep their original mix level, including after release.
+        quiet = 1300 / 32768 * 0.58 / math.sqrt(2)
+        for start in (0.5, 2.8):
+            self.assertAlmostEqual(music_rms(start), quiet, delta=0.002)
+        self.assertGreater(music_rms(1.6), 4 * quiet)
+        self.assertLess(music_rms(1.6), 0.16)  # Fixed gain gave ~0.38 RMS.
+
+        # Check gain against the actual samples at the expected beat, so a
+        # limiter adding uncompensated lookahead would also fail this check.
+        for seconds, name in ((1.25, "don"), (1.75, "ka")):
+            sound = video._load_hit_sample(
+                video.HIT_SOUNDS / f"{name}.wav", is_custom=False, label=name
+            )
+            start = round(seconds * rate)
+            hit = pcm[start : start + len(sound), 1]
+            gain = np.dot(hit, sound) / np.dot(sound, sound)
+            self.assertAlmostEqual(gain, 0.28 * 1.4, delta=0.07)
+
+    @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")
     def test_reference_audio_uses_offset_and_drums_continue_after_it_ends(self):
         rate = 8000
         with tempfile.TemporaryDirectory() as directory:
