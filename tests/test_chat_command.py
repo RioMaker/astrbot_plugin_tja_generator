@@ -304,6 +304,51 @@ def _restore_astrbot_stubs(saved):
 
 
 class CommandParserTests(unittest.TestCase):
+    def test_audio_specialist_shortcuts_match_explicit_options(self):
+        for args, name in (
+            ("10 滚奏", "滚奏"),
+            ("10 超车", "超车"),
+            ("滚奏", "滚奏"),
+            ("超车 9.5 里 【16，24】", "超车"),
+            ("10 里 滚奏 【16，32】 偏复合", "滚奏"),
+        ):
+            with self.subTest(args=args):
+                short = chat_audio.parse_tja_command(args, has_audio=True)
+                full = chat_audio.parse_tja_command(
+                    args.replace(name, f"模型={name}"), has_audio=True
+                )
+                self.assertEqual(short, full)
+                self.assertEqual(short.specialist, name)
+
+        for args in ("10 滚奏 超车", "滚奏 模型=滚奏", "model=C1 滚奏"):
+            with (
+                self.subTest(args=args),
+                self.assertRaisesRegex(chat_audio.CommandUsageError, "模型参数重复"),
+            ):
+                chat_audio.parse_tja_command(args, has_audio=True)
+        for args in (
+            "10 滚奏 【16】",
+            "超车 【32】",
+            "10 C1",
+            "10 滚奏版",
+            "歌名=滚奏",
+        ):
+            with (
+                self.subTest(args=args),
+                self.assertRaises(chat_audio.CommandUsageError),
+            ):
+                chat_audio.parse_tja_command(args, has_audio=True)
+
+    def test_audio_shortcuts_leave_titles_and_song_queries_intact(self):
+        spec = chat_audio.parse_tja_command('10 title="滚奏 超车"', has_audio=True)
+        self.assertEqual(spec.custom_title, "滚奏 超车")
+        self.assertIsNone(spec.specialist)
+        for title in ("滚奏", "超车", "夏祭り 滚奏"):
+            with self.subTest(title=title):
+                spec = chat_audio.parse_tja_command(title, has_audio=False)
+                self.assertEqual(spec.song_query, title)
+                self.assertIsNone(spec.specialist)
+
     def test_model_is_an_explicit_request_only_allowlist(self):
         for audio, args in (
             (False, "180 9.5 模型=滚奏 【32】"),
@@ -885,6 +930,8 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         self.assertEqual(len(event.sent), 1)
         self.assertEqual(len(event.sent[0].chain), 2)
         help_text = event.sent[0].chain[1].text
+        self.assertIn("/tja 10 滚奏", help_text)
+        self.assertIn("/tja 10 超车", help_text)
         self.assertIn("模型=超车", help_text)
         self.assertIn("模型=滚奏", help_text)
         self.assertNotRegex(help_text, r"(?i)C1|S1|雨燕|swift32")
@@ -913,6 +960,28 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         self._assert_help_image(
             _FakeEvent("/TJA   ", group_id="", chain=[_Reply(chain=[_Plain("你好")])])
         )
+
+    def test_quoted_audio_shortcuts_reach_the_video_renderer(self):
+        wav = _write_test_wav(
+            self.data_dir / "drums.wav", duration=10, pulses_per_beat=4
+        )
+        for name, version in (("滚奏", "S1"), ("超车", "C1")):
+            event = _FakeEvent(
+                f"/tja 10 {name}",
+                chain=[_Reply(chain=[_Record(file="drums.wav", converted=wav)])],
+            )
+            with (
+                self.subTest(name=name),
+                patch.object(
+                    self.main_mod, "render_mp4", return_value=b"mp4"
+                ) as render,
+            ):
+                self.assertEqual(self._run_command(event), [])
+                self._assert_notice_and_video(event)
+                chart, _ = render.call_args.args
+                self.assertEqual(chart.mode, "audio")
+                self.assertEqual(chart.difficulty_constant, 10)
+                self.assertEqual(chart.model_version, version)
 
     def test_specialist_chat_preserves_admin_selection_in_both_modes(self):
         self.plugin.model.switch("audio8-r4-gru", "audio8-r2")

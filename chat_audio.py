@@ -20,7 +20,7 @@ from urllib.request import url2pathname
 
 from .audio_analysis import MAX_MODEL_BPM, MIN_MODEL_BPM
 from .chart import ChartConfigError
-from .specialists import specialist_for
+from .specialists import SPECIALISTS, specialist_for
 
 MAX_CHAT_AUDIO_BYTES = 50 * 1024 * 1024
 _DOWNLOAD_CHUNK = 64 * 1024
@@ -92,6 +92,7 @@ _SUPPORTED_NOTE_DIVISIONS = frozenset({4, 8, 12, 16, 24, 32, 48})
 _SONG_QUOTES = {'"': '"', "'": "'", "“": "”", "‘": "’"}
 _SONG_AUDIO_CONFLICT = "歌名和引用音频只能选一种。请取消引用，或去掉歌名。"
 _SONG_PREFIX = re.compile(r"^歌名[=＝:：]\s*")
+_SPECIALIST_NAMES = frozenset(model.name for model in SPECIALISTS)
 _AUDIO_STYLES = {
     "偏体力": "stamina",
     "体力": "stamina",
@@ -114,14 +115,14 @@ SONG_HELP = (
 MODEL_HELP = (
     "特化模型（仅本次生效）\n"
     "· 超车只改变音符滚动速度，保留原节奏和鼓色。\n"
-    "  引用音频 /tja 9.5 模型=超车，练习谱 /tja 180 9.5 模型=超车。\n"
+    "  引用音频 /tja 10 超车，练习谱 /tja 180 9.5 模型=超车。\n"
     "· 滚奏会加入 32 分短连。可省略音符限制，填写时须含 32，如【16，32】。\n"
-    "  引用音频 /tja 9.5 模型=滚奏，练习谱 /tja 180 9.5 模型=滚奏。"
+    "  引用音频 /tja 10 滚奏，练习谱 /tja 180 9.5 模型=滚奏。"
 )
 
 USAGE_TEXT = (
     f"{SONG_HELP}\n"
-    "· 引用语音/音频：/tja [定数/星级] [【16，24】] [鬼|里] [title=标题]（自动识别 BPM）\n"
+    "· 引用语音/音频：/tja [定数/星级] [滚奏|超车] [【16，24】] [鬼|里] [title=标题]（自动识别 BPM）\n"
     "  Audio8 R2～R5 可加 偏体力、均衡 或 偏复合，以及 温度=0.75\n"
     "  R4、R5 省略 BPM 时自动跟拍，可加 大饼=关闭、克制、自然 或 强调\n"
     "  管理员选用 R5 后，超过 8 小节的音频会按乐段安排快打和留白\n"
@@ -281,7 +282,10 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
         if not text:
             raise CommandUsageError("请填写歌名，例如 /tja 歌名=180。")
     tokens = list(_COMMAND_TOKEN.finditer(text))
-    if song_query is None:
+    # Only a supplied clip makes a bare model name unambiguous, even as
+    # the first argument. Keep song searches and explicit titles intact.
+    shortcuts = _SPECIALIST_NAMES if has_audio and not explicit else ()
+    if song_query is None and not (tokens and tokens[0][0] in shortcuts):
         count = _song_length(tokens, explicit=bool(explicit))
         if count:
             song_query = " ".join(text[: tokens[count - 1].end()].split())
@@ -326,11 +330,12 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
                 )
             clip_only = True
             continue
-        if match := re.fullmatch(r"(?:模型|model)[=＝:：](.*)", lower):
+        model_arg = re.fullmatch(r"(?:模型|model)[=＝:：](.*)", lower)
+        if model_arg or token in shortcuts:
             if specialist is not None:
                 raise CommandUsageError("模型参数重复，请只指定一个特化模型。")
             try:
-                specialist = specialist_for(match.group(1))
+                specialist = specialist_for(model_arg[1] if model_arg else token)
             except ChartConfigError as exc:
                 raise CommandUsageError(str(exc)) from exc
             continue
