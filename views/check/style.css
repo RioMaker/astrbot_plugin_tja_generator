@@ -64,6 +64,25 @@ fieldset { min-inline-size: 0; padding: 0; margin: 0; border: 0; }
 #dirty::before { content: ""; display: inline-block; width: .43rem; height: .43rem; border-radius: 50%; background: currentColor; margin-right: .35rem; vertical-align: .11em; }
 
 .workspace { display: grid; grid-template-columns: minmax(0, 1.42fr) minmax(19rem, 1fr); gap: 1.1rem; align-items: start; }
+.storage { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: .85rem 2rem; }
+.storage .panel-title { margin-bottom: .5rem; }
+.storage > .hint { grid-column: 1 / -1; }
+#storage-size { font-size: .87rem; }
+#storage-bar { width: 100%; display: block; height: .65rem; accent-color: var(--accent); }
+#limit-form { display: flex; gap: .55rem; align-items: end; font-size: .84rem; }
+#history-limit { max-width: 9rem; }
+#history-list { display: grid; gap: .35rem; }
+.history-row {
+  display: grid; grid-template-columns: auto 1fr auto; gap: .3rem .65rem; background: var(--panel);
+  padding: .75rem; border-color: transparent; text-align: left; min-width: 0; overflow-wrap: anywhere;
+}
+.history-row[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-bg); }
+.record-id, .cached { color: var(--accent); }
+.history-row small { grid-column: 2 / -1; color: var(--muted); font-size: .76rem; font-weight: 400; }
+.history-nav { display: flex; align-items: center; justify-content: space-between; margin-top: .85rem; font-size: .85rem; }
+#history-detail { position: sticky; top: 1rem; overflow-wrap: anywhere; }
+#record-preview, #record-video, #record-download { margin-top: .85rem; }
+#record-video { width: 100%; max-height: 35vh; border-radius: .55rem; }
 .editor, .panel-stack, .output { display: grid; gap: .95rem; min-width: 0; }
 .output { position: sticky; top: 1rem; }
 .panel, dialog {
@@ -349,6 +368,9 @@ dialog p { font-size: .9rem; color: var(--muted); margin: .8rem 0; }
   .fields { column-gap: .65rem; }
 }
 @media (max-width: 51rem) {
+  .storage { grid-template-columns: minmax(0, 1fr); }
+  #history-detail { position: static; }
+  #history-list { max-height: 46vh; overflow-y: auto; }
   .page-heading { justify-content: space-between; padding: .8rem 0; }
   #default-actions { width: 100%; justify-content: end; }
   #dirty { margin-right: auto; }

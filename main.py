@@ -1,4 +1,5 @@
 import asyncio
+import subprocess
 import time
 import uuid
 from base64 import b64encode
@@ -50,6 +51,7 @@ from .chat_audio import (
     ChatAudio,
     ChatAudioError,
     CommandSpec,
+    audio_message_id,
     extract_chat_audio,
     extract_command_args,
     has_audio_or_reply,
@@ -58,6 +60,7 @@ from .chat_audio import (
 from .first8 import GenerationOptions
 from .generation_limits import GenerationLimits, Limits, run_worker
 from .generator import ChartGenerator, InferenceBusyError
+from .history import ChartHistory, archive_limit, chat_scope
 from .page_config import apply_page_settings, page_defaults, visible_schema
 from .sections import bar_pressures
 from .song_source import SongAudio, fetch_song
@@ -141,6 +144,7 @@ class TjaGenerator(Star):
         if migrate_generation_settings(config):
             config.save_config()
         self.data_dir = StarTools.get_data_dir(PLUGIN_NAME)
+        self.history = ChartHistory(self.data_dir, archive_limit(config))
         self.model = ChartGenerator(self.data_dir)
         self.jobs = GenerationLimits(self.data_dir)
         self.inference_lock = asyncio.Lock()
@@ -191,6 +195,30 @@ class TjaGenerator(Star):
         context.register_web_api(
             f"/{PLUGIN_NAME}/generate", self.generate, ["POST"], "生成 TJA 谱面"
         )
+        context.register_web_api(
+            f"/{PLUGIN_NAME}/history", self.records, ["GET"], "查看生成记录与原始 TJA"
+        )
+        context.register_web_api(
+            f"/{PLUGIN_NAME}/history/audio", self.record_audio, ["GET"], "下载存档配乐"
+        )
+        context.register_web_api(
+            f"/{PLUGIN_NAME}/history/render",
+            self.render_record,
+            ["POST"],
+            "重渲染存档谱面",
+        )
+        context.register_web_api(
+            f"/{PLUGIN_NAME}/history/limit",
+            self.set_history_limit,
+            ["POST"],
+            "调整存档空间上限",
+        )
+
+    async def initialize(self):
+        try:
+            await run_worker(self.history.set_limit, archive_limit(self.config))
+        except (OSError, RuntimeError, ChartConfigError):
+            logger.warning("启动时清理 TJA 配乐缓存失败", exc_info=True)
 
     def _page_defaults(self) -> dict[str, int | float]:
         chart = self.config.get("chart", {})
@@ -486,6 +514,155 @@ class TjaGenerator(Star):
             subdivision=max(analysis.bar_subdivisions),
         )
 
+    async def records(self):
+        try:
+            key = request.query.get("id")
+            if key is None:
+                data = await run_worker(self.history.page, request.query.get("page", 1))
+            else:
+                data = {"tja": await run_worker(self.history.tja, key)}
+        except ChartConfigError as exc:
+            return error_response(str(exc))
+        except Exception:  # noqa: BLE001
+            logger.exception("读取 TJA 生成记录失败")
+            return error_response("无法读取生成记录，请刷新后重试。", status_code=404)
+        return json_response(data, headers={"Cache-Control": "no-store"})
+
+    async def set_history_limit(self):
+        payload = await request.json(default={})
+        limit = payload.get("limit_mb") if isinstance(payload, Mapping) else None
+        if type(limit) is not int or not 1 <= limit <= 1048576:
+            return error_response("存档上限应为 1～1048576 MiB 的整数。")
+        async with self.settings_lock:
+            if payload.get("expected") != archive_limit(self.config):
+                return error_response("空间上限已更改，请刷新后重试。", status_code=409)
+            previous = self.config.get("generation", {})
+            self.config["generation"] = {**previous, "history_limit_mb": limit}
+            try:
+                await run_worker(self.config.save_config)
+            except Exception:  # noqa: BLE001
+                self.config["generation"] = previous
+                logger.exception("保存 TJA 空间上限失败")
+                return error_response("保存失败，未清理配乐。", status_code=503)
+            try:
+                storage = await run_worker(self.history.set_limit, limit)
+            except (OSError, RuntimeError, ChartConfigError):
+                logger.exception("按新上限清理 TJA 配乐失败")
+                return error_response(
+                    "已保存上限，但清理失败，请检查数据目录。", status_code=503
+                )
+        return json_response(storage, headers={"Cache-Control": "no-store"})
+
+    async def record_audio(self):
+        try:
+            stream, suffix = await run_worker(
+                self.history.audio, request.query.get("id")
+            )
+        except ChartConfigError as exc:
+            return error_response(str(exc))
+        except Exception:  # noqa: BLE001
+            return error_response("无法读取存档配乐。", status_code=404)
+
+        def chunks():
+            with stream:
+                yield from iter(lambda: stream.read(256 * 1024), b"")
+
+        return stream_response(
+            chunks(),
+            content_type="application/octet-stream",
+            headers={
+                "Content-Disposition": f'attachment; filename="recording{suffix}"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    async def render_record(self):
+        payload = await request.json(default={})
+        if not isinstance(payload, Mapping):
+            return error_response("请选择要重渲染的生成记录。")
+        try:
+            with (
+                self.jobs.slot(Limits.from_config(self.config)),
+                TemporaryDirectory() as temp,
+            ):
+                replay = await run_worker(
+                    self.history.restore, payload.get("id"), Path(temp)
+                )
+                video = await run_worker(
+                    render_mp4,
+                    replay.chart,
+                    replay.bars,
+                    for_chat=replay.source != "page",
+                )
+        except InferenceBusyError as exc:
+            return error_response(str(exc), status_code=409)
+        except (ChartConfigError, VideoRenderError) as exc:
+            return error_response(str(exc))
+        except Exception:  # noqa: BLE001
+            logger.exception("重渲染存档谱面失败")
+            return error_response("重渲染失败，请检查存档和 FFmpeg。", status_code=503)
+        return json_response(
+            {
+                "video_mp4": b64encode(video).decode("ascii"),
+                "drums_only": replay.chart.audio_path is None,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    def _generate_record(
+        self, chart, options, source, *, scope="", message_id="", on_start=None
+    ):
+        # Finish saving even if the caller disconnects during inference. The
+        # enclosing run_worker keeps temporary inputs alive until this returns.
+        result = self.model.generate(chart, options, on_start=on_start)
+        if source == "page":
+            default_title = (
+                self.config.schema.get("chart", {})
+                .get("items", {})
+                .get("title", {})
+                .get("default", "练习曲")
+            )
+            chart = replace(
+                chart,
+                show_title=bool(chart.title and chart.title != default_title),
+                difficulty_constant=options.source_constant,
+                pressure=options.pressure,
+                bar_pressures=options.bar_pressures,
+            )
+        render_chart = replace(
+            chart,
+            model_run=result["model"],
+            model_version=result.get("model_version", ""),
+            hit_scrolls=tuple(result.get("hit_scrolls", ())),
+            bar_pressures=bar_pressures(result, chart.bar_pressures),
+        )
+        generation = self.config.get("generation", {})
+        if not isinstance(generation, Mapping):
+            generation = {}
+        keep_audio = True
+        if source == "song":
+            keep_audio = generation.get("archive_song_audio") is True
+        elif source != "page":
+            keep_audio = generation.get("archive_chat_audio", True) is True
+        try:
+            warning = self.history.save(
+                render_chart,
+                result,
+                source,
+                keep_audio=keep_audio,
+                scope=scope,
+                message_id=message_id,
+            )
+            if warning:
+                result["archive_error"] = warning
+                logger.warning(warning)
+        except Exception:  # noqa: BLE001 - still deliver the generated TJA/video
+            logger.exception("保存 TJA 生成记录失败")
+            result["archive_error"] = (
+                "本次谱面存档失败，请管理员检查数据目录和磁盘空间。"
+            )
+        return render_chart, result
+
     async def generate(self):
         try:
             with self.jobs.slot(Limits.from_config(self.config)):
@@ -513,7 +690,9 @@ class TjaGenerator(Star):
                     raise InferenceBusyError(
                         "Audio8 版本已变更，请刷新模型版本后再生成。"
                     )
-                result = await run_worker(self.model.generate, chart, options)
+                render_chart, result = await run_worker(
+                    self._generate_record, chart, options, "page"
+                )
         except (ChartConfigError, AudioAnalysisError) as exc:
             return error_response(str(exc))
         except InferenceBusyError as exc:
@@ -531,25 +710,9 @@ class TjaGenerator(Star):
             )
 
         bars = result.pop("bars")
-        scrolls = tuple(result.pop("hit_scrolls", ()))
+        result.pop("hit_scrolls", None)
         if render_video:
             try:
-                default_title = (
-                    self.config.schema.get("chart", {})
-                    .get("items", {})
-                    .get("title", {})
-                    .get("default", "练习曲")
-                )
-                render_chart = replace(
-                    chart,
-                    model_run=result["model"],
-                    model_version=result.get("model_version", ""),
-                    hit_scrolls=scrolls,
-                    show_title=bool(chart.title and chart.title != default_title),
-                    difficulty_constant=options.source_constant,
-                    pressure=options.pressure,
-                    bar_pressures=bar_pressures(result, options.bar_pressures),
-                )
                 video = await run_worker(render_mp4, render_chart, bars)
                 result["video_mp4"] = b64encode(video).decode("ascii")
             except VideoRenderError as exc:
@@ -717,7 +880,8 @@ class TjaGenerator(Star):
         chart: ChartRequest,
         options: GenerationOptions,
         notice_text: str,
-    ) -> dict:
+        source: str,
+    ) -> tuple[ChartRequest, dict]:
         loop = asyncio.get_running_loop()
         notice = None
 
@@ -730,7 +894,15 @@ class TjaGenerator(Star):
 
         try:
             return await run_worker(
-                self.model.generate, chart, options, on_start=on_start
+                self._generate_record,
+                chart,
+                options,
+                source,
+                scope=chat_scope(event),
+                message_id=audio_message_id(event)
+                if source in ("record", "file")
+                else "",
+                on_start=on_start,
             )
         finally:
             if notice is not None:
@@ -784,15 +956,16 @@ class TjaGenerator(Star):
         # jobs can continue to download or render while the model is busy.
         async with self.inference_lock:
             chart, options = await run_worker(self._build_chat_request, spec, audio)
-            result = await self._generate_chat(event, chart, options, notice)
+            render_chart, result = await self._generate_chat(
+                event,
+                chart,
+                options,
+                notice,
+                audio.source_kind if audio else "practice",
+            )
         del options
-        render_chart = replace(
-            chart,
-            model_run=result["model"],
-            model_version=result.get("model_version", ""),
-            hit_scrolls=tuple(result.get("hit_scrolls", ())),
-            bar_pressures=bar_pressures(result, chart.bar_pressures),
-        )
+        if result.get("archive_error"):
+            await self._notify(event, result["archive_error"])
         payload = await run_worker(
             render_mp4, render_chart, result["bars"], for_chat=True
         )
@@ -863,6 +1036,144 @@ class TjaGenerator(Star):
         if error:
             yield event.plain_result(error)
 
+    @staticmethod
+    def _record_lines(items) -> str:
+        lines = []
+        for item in items:
+            title = item["title"][:48]
+            sound = (
+                "配乐已存"
+                if item["has_audio"]
+                else ("配乐待取" if item["audio_name"] else "纯鼓点")
+            )
+            lines.append(
+                f"#{item['id']} {title} · {item['course']}★{item['level']} "
+                f"· {item['bpm']:g} BPM · {item['hits']} 打 · {sound}"
+            )
+        return "\n".join(lines)
+
+    @filter.command("tjalist", alias={"TJALIST"})
+    async def cmd_tjalist(self, event: AstrMessageEvent):
+        """发送 /tjalist 或 /tjalist 2 查看当前群或私聊的历史谱面。"""
+        event.stop_event()
+        page = extract_command_args(event.message_str, "tjalist") or "1"
+        try:
+            data = await run_worker(self.history.page, page, scope=chat_scope(event))
+            if not data["count"]:
+                text = "本会话还没有生成记录。发 /tja 帮助 查看用法。"
+            elif not data["items"]:
+                text = f"共 {data['pages']} 页，请使用 /tjalist 页码。"
+            else:
+                text = (
+                    f"本会话谱面 · 第 {data['page']}/{data['pages']} 页\n"
+                    + self._record_lines(data["items"])
+                    + f"\n重播用 /tjar #{data['items'][0]['id']} 或 /tjar 曲名。"
+                )
+                if data["page"] < data["pages"]:
+                    text += f" 下一页 /tjalist {data['page'] + 1}"
+        except ChartConfigError:
+            text = "请在原会话发送 /tjalist 或 /tjalist 2 查看记录。"
+        except Exception:  # noqa: BLE001
+            logger.exception("查询 TJA 生成记录失败")
+            text = "暂时无法读取生成记录，请稍后重试。"
+        yield event.plain_result(text)
+
+    async def _replay_audio(self, event, replay, folder):
+        # A new attachment overrides the soundtrack for this playback only.
+        if has_audio_or_reply(event):
+            try:
+                manual = await extract_chat_audio(event, folder)
+                if manual:
+                    return replace(
+                        replay.chart, audio_path=manual.path, audio_name=manual.name
+                    )
+            except (ChatAudioError, OSError):
+                await self._notify(event, "本次引用的音频无法读取，尝试原配乐。")
+        chart = replay.chart
+        if chart.audio_path or not replay.message_id:
+            return chart
+        try:
+            original = await extract_chat_audio(
+                event, folder, original_id=replay.message_id
+            )
+        except Exception:  # noqa: BLE001 - a stale protocol attachment is nonfatal
+            return chart
+        if original is None:
+            return chart
+        if self.config.get("generation", {}).get("archive_chat_audio", True) is True:
+            try:
+                await run_worker(self.history.recache, replay, original.path)
+            except (OSError, RuntimeError, ChartConfigError):
+                logger.warning("重新缓存原消息音频失败", exc_info=True)
+        return replace(chart, audio_path=original.path, audio_name=original.name)
+
+    async def _replay_chat(self, event, query: str):
+        scope = chat_scope(event)
+        if query.startswith(("#", "＃")):
+            key = query[1:].strip()
+        else:
+            matches = await run_worker(self.history.page, scope=scope, name=query)
+            if not matches["count"]:
+                return "本会话没有这个曲名。请用 /tjalist 查找编号。"
+            if matches["count"] > 1:
+                return (
+                    f"有 {matches['count']} 份同名谱面，请用 /tjar #编号 选择。\n"
+                    + self._record_lines(matches["items"])
+                )
+            key = matches["items"][0]["id"]
+        with TemporaryDirectory(prefix="tja-replay-") as temp:
+            folder = Path(temp)
+            replay = await run_worker(self.history.restore, key, folder, scope)
+            chart = await self._replay_audio(event, replay, folder)
+            hint = (
+                f"配乐无法读取或已过期，本次发送纯鼓点视频。"
+                f"请重新引用音频并发送 /tjar #{replay.id} 恢复配乐。"
+            )
+            if chart.mode == "audio" and chart.audio_path is None:
+                await self._notify(event, hint)
+            else:
+                await self._notify(
+                    event, f"正在重播 #{replay.id}《{chart.title[:48]}》。"
+                )
+            try:
+                payload = await run_worker(
+                    render_mp4, chart, replay.bars, for_chat=True
+                )
+            except subprocess.CalledProcessError:
+                if chart.audio_path is None:
+                    raise
+                await self._notify(event, hint)
+                payload = await run_worker(
+                    render_mp4,
+                    replace(chart, audio_path=None),
+                    replay.bars,
+                    for_chat=True,
+                )
+            path = await run_worker(_save_chat_video, self.data_dir, payload)
+            await self._send_video(event, path, payload)
+        return None
+
+    @filter.command("tjar", alias={"TJAR"})
+    async def cmd_tjar(self, event: AstrMessageEvent):
+        """用 /tjar #编号 或 /tjar 曲名 重播本会话的原谱，支持重新引用音频。"""
+        event.stop_event()
+        query = extract_command_args(event.message_str, "tjar")
+        if not query:
+            yield event.plain_result(
+                "请用 /tjar #1 或 /tjar 曲名 重播，/tjalist 查看编号。"
+            )
+            return
+        try:
+            with self.jobs.slot(Limits.from_config(self.config)):
+                error = await self._replay_chat(event, query)
+        except (ChartConfigError, InferenceBusyError, VideoRenderError) as exc:
+            error = str(exc)
+        except Exception:  # noqa: BLE001
+            logger.exception("重播 TJA 存档失败")
+            error = "重播失败，请检查存档、FFmpeg 和消息发送状态。"
+        if error:
+            yield event.plain_result(error)
+
     async def terminate(self):
         routes = self.context.registered_web_apis
         handlers = (
@@ -875,5 +1186,9 @@ class TjaGenerator(Star):
             self.check,
             self.template,
             self.generate,
+            self.records,
+            self.record_audio,
+            self.render_record,
+            self.set_history_limit,
         )
         routes[:] = [entry for entry in routes if entry[1] not in handlers]

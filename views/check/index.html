@@ -22,6 +22,7 @@
       <h1><span class="drum-mark" aria-hidden="true"></span>TJA 生成器</h1>
       <nav class="pages" aria-label="TJA 工具">
         <button type="button" id="open-generator" aria-controls="generation-form" aria-pressed="true">生成谱面</button>
+        <button type="button" id="open-history" aria-controls="history-page" aria-pressed="false">生成记录</button>
         <button type="button" id="open-models" aria-controls="model-page" aria-pressed="false">模型版本</button>
       </nav>
       <div id="default-actions">
@@ -30,6 +31,62 @@
         <button type="button" id="save-defaults" disabled><svg aria-hidden="true"><use href="#save"/></svg>保存为默认</button>
       </div>
     </header>
+    <section id="history-page" class="panel-stack" aria-label="生成记录" hidden>
+      <section class="panel storage" aria-labelledby="storage-heading">
+        <div>
+          <div class="panel-title">
+            <h2 id="storage-heading"><svg aria-hidden="true"><use href="#save"/></svg>存档空间</h2>
+            <strong id="storage-size"></strong>
+          </div>
+          <progress id="storage-bar" value="0" max="1" aria-label="存档空间使用率"></progress>
+          <p id="storage-breakdown" class="explain"></p>
+        </div>
+        <form id="limit-form">
+          <label class="field" for="history-limit">空间上限（MiB）
+            <input type="number" id="history-limit" min="1" max="1048576" step="1" required>
+          </label>
+          <button type="submit" id="save-limit" disabled>保存上限</button>
+        </form>
+        <p class="hint">超出上限时，从最早存入的配乐开始清理。所有 TJA 与编号均保留。上传库和临时视频单独管理。</p>
+      </section>
+      <div class="workspace">
+        <section class="panel" aria-labelledby="history-heading">
+          <div class="panel-title">
+            <h2 id="history-heading">生成记录 <span id="history-count" class="hint"></span></h2>
+            <button type="button" id="refresh-history">刷新</button>
+          </div>
+          <div id="history-list" aria-label="按生成时间倒序排列"></div>
+          <div class="history-nav">
+            <button type="button" id="history-prev" disabled>上一页</button>
+            <span id="history-index"></span>
+            <button type="button" id="history-next" disabled>下一页</button>
+          </div>
+        </section>
+        <aside class="panel" id="history-detail" aria-labelledby="record-title">
+          <h2 id="record-title">谱面详情</h2>
+          <p class="explain" id="record-info"></p>
+          <p id="history-status" class="status" role="status" aria-live="polite"></p>
+          <div id="record-content" hidden>
+            <div class="downloads">
+              <button type="button" id="record-tja">下载 TJA</button>
+              <button type="button" id="record-audio">下载配乐</button>
+              <button type="button" class="primary" id="record-render">重渲染 MP4</button>
+            </div>
+            <video id="record-video" controls playsinline preload="metadata" aria-label="重渲染视频" hidden></video>
+            <a id="record-download" class="download-link" download hidden>下载 MP4</a>
+            <pre id="record-preview" tabindex="0" aria-label="原始谱面"></pre>
+          </div>
+        </aside>
+      </div>
+      <dialog id="limit-dialog" aria-labelledby="limit-heading">
+        <h2 id="limit-heading">降低存档空间上限？</h2>
+        <p id="limit-warning"></p>
+        <form method="dialog" class="actions">
+          <button value="cancel" autofocus>取消</button>
+          <button value="confirm" class="primary">确认降低上限</button>
+        </form>
+      </dialog>
+    </section>
     <section id="model-page" class="panel-stack" aria-label="模型版本" hidden>
       <section class="panel benchmark" aria-labelledby="benchmark-heading">
         <div class="model-heading">

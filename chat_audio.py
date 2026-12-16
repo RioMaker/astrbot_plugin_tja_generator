@@ -117,7 +117,9 @@ MODEL_HELP = (
     "· 超车只改变音符滚动速度，保留原节奏和鼓色。\n"
     "  引用音频 /tja 10 超车，练习谱 /tja 180 9.5 模型=超车。\n"
     "· 滚奏会加入 32 分短连。可省略音符限制，填写时须含 32，如【16，32】。\n"
-    "  引用音频 /tja 10 滚奏，练习谱 /tja 180 9.5 模型=滚奏。"
+    "  引用音频 /tja 10 滚奏，练习谱 /tja 180 9.5 模型=滚奏。\n"
+    "· /tjalist 查看本会话的历史谱面，/tjar #1 或 /tjar 曲名 重播。\n"
+    "  缺少配乐时可重新引用音频发送 /tjar #1。"
 )
 
 USAGE_TEXT = (
@@ -181,12 +183,12 @@ def rating_to_level_and_constant(value: float) -> tuple[int, float]:
     return level, constant
 
 
-def extract_command_args(message_str: str) -> str:
+def extract_command_args(message_str: str, command: str = "tja") -> str:
     text = (message_str or "").strip()
     if not text:
         return ""
     stripped = text.lstrip("/／").strip()
-    match = re.match(r"^tja(?:\s+|$)", stripped, re.IGNORECASE)
+    match = re.match(rf"^{re.escape(command)}(?:\s+|$)", stripped, re.IGNORECASE)
     if match:
         return stripped[match.end() :].strip()
     return stripped
@@ -942,14 +944,42 @@ def has_audio_or_reply(event: Any) -> bool:
     )
 
 
+def audio_message_id(event: Any) -> str:
+    """Direct attachments take precedence over a quotation, as in extraction."""
+    chain = _message_chain(event)
+    if _find_candidate_in_components(chain) is None:
+        return _find_reply_id(event, chain) or ""
+    message = getattr(event, "message_obj", None)
+    value = getattr(message, "message_id", None)
+    raw = getattr(message, "raw_message", None)
+    if value is None and isinstance(raw, Mapping):
+        value = raw.get("message_id")
+    return str(value) if value is not None else ""
+
+
+def _same_conversation(event: Any, message: Mapping) -> bool:
+    """Reject a recycled OneBot message ID that now points into another chat."""
+    group = str(event.get_group_id() or "")
+    if "group_id" in message and str(message["group_id"] or "") != group:
+        return False
+    kind = message.get("message_type")
+    if kind and kind != ("group" if group else "private"):
+        return False
+    if not group:
+        sender = message.get("user_id") or (message.get("sender") or {}).get("user_id")
+        if sender and str(sender) != str(event.get_sender_id()):
+            return False
+    return True
+
+
 async def extract_chat_audio(
-    event: Any, work_dir: Path, *, command_args: str = ""
+    event: Any, work_dir: Path, *, command_args: str = "", original_id: str = ""
 ) -> ChatAudio | None:
     """Locate and fetch an attached or quoted voice/audio clip from a chat event."""
-    chain = _message_chain(event)
+    chain = [] if original_id else _message_chain(event)
 
     candidate = _find_candidate_in_components(chain)
-    reply_id = _find_reply_id(event, chain)
+    reply_id = original_id or _find_reply_id(event, chain)
     reply_sender = ""
 
     if candidate is None:
@@ -968,6 +998,8 @@ async def extract_chat_audio(
         msg_id: int | str = int(reply_id) if reply_id.isdigit() else reply_id
         fetched_msg = await _call_action(event, "get_msg", message_id=msg_id)
         if fetched_msg:
+            if original_id and not _same_conversation(event, fetched_msg):
+                raise ChatAudioError("原音频消息已失效。")
             raw_reply_segments, fetched_sender = _raw_segments_from_get_msg(fetched_msg)
             reply_sender = reply_sender or fetched_sender
             candidate = _find_candidate_in_raw_segments(

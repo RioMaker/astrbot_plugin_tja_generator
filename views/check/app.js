@@ -1,4 +1,5 @@
 import { changedFields, readFields, renderSettings } from "./controls.js";
+import { initHistory } from "./history.js";
 import { chartKeys, renderComparison, timingMetrics, timingScores } from "./comparison.js";
 
 const bridge = window.AstrBotPluginView || window.AstrBotPluginPage;
@@ -28,6 +29,8 @@ const byId = (id) => document.getElementById(id);
 const modelPage = byId("model-page");
 const modelTab = byId("open-models");
 const generatorTab = byId("open-generator");
+const historyTab = byId("open-history");
+const records = initHistory({ bridge, downloadTja, videoBlobUrl, node });
 const confirmPanel = byId("confirm-switch");
 const specialist = byId("specialist");
 const styleNames = { stamina: "偏体力", balanced: "均衡", complex: "偏复合" };
@@ -370,15 +373,20 @@ async function syncModels(switchTo = null) {
   }
 }
 
-function openModels(open) {
+function openPage(tab) {
   if (updatingModels) return;
-  form.hidden = open;
-  byId("default-actions").hidden = open;
-  modelPage.hidden = !open;
-  generatorTab.setAttribute("aria-pressed", String(!open));
-  modelTab.setAttribute("aria-pressed", String(open));
+  form.hidden = tab !== generatorTab;
+  byId("default-actions").hidden = form.hidden;
+  modelPage.hidden = tab !== modelTab;
+  byId("history-page").hidden = tab !== historyTab;
+  for (const item of [generatorTab, modelTab, historyTab]) {
+    item.setAttribute("aria-pressed", String(item === tab));
+  }
+  if (form.hidden) videoPreview.pause();
+  if (tab !== historyTab) byId("record-video").pause();
   cancelSwitch();
-  if (open) syncModels();
+  if (tab === historyTab) records();
+  else if (tab === modelTab) syncModels();
   else if (ready) updateSummary();
 }
 
@@ -386,8 +394,9 @@ byId("apply-switch").addEventListener("click", () => syncModels(selected));
 byId("cancel-switch").addEventListener("click", cancelSwitch);
 byId("refresh-models").addEventListener("click", () => syncModels());
 byId("score-split").addEventListener("change", renderScores);
-generatorTab.addEventListener("click", () => openModels(false));
-modelTab.addEventListener("click", () => openModels(true));
+for (const tab of [generatorTab, modelTab, historyTab]) {
+  tab.addEventListener("click", () => openPage(tab));
+}
 
 function setStatus(message, error = false) {
   status.textContent = message;
@@ -396,6 +405,7 @@ function setStatus(message, error = false) {
 
 function setBusy(busy) {
   modelTab.disabled = busy;
+  historyTab.disabled = busy;
   editor.disabled = busy || !ready;
   outputOptions.disabled = editor.disabled;
   generateButton.disabled = editor.disabled;
@@ -508,12 +518,16 @@ function showVideo(base64) {
   downloadVideo.hidden = !base64;
   if (!base64) return;
 
+  videoUrl = videoBlobUrl(base64);
+  videoPreview.src = videoUrl;
+  downloadVideo.href = videoUrl;
+}
+
+function videoBlobUrl(base64) {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  videoUrl = URL.createObjectURL(new Blob([bytes], { type: "video/mp4" }));
-  videoPreview.src = videoUrl;
-  downloadVideo.href = videoUrl;
+  return URL.createObjectURL(new Blob([bytes], { type: "video/mp4" }));
 }
 
 const sizeBefore = byId("size-before");
@@ -703,7 +717,8 @@ form.addEventListener("submit", async (event) => {
       ? "TJA 已生成。" + generated.video_error
       : "生成完成，可以下载 " + (generated.video_mp4 ? "TJA 和 MP4。" : "TJA。");
     const audioHint = generated.audio_name ? "试打时请把参考音频放在 TJA 同目录。" : "";
-    setStatus(message + audioHint, Boolean(generated.video_error));
+    setStatus(message + audioHint + (generated.archive_error || "已存入生成记录。"),
+      Boolean(generated.video_error || generated.archive_error));
     if (matchMedia("(max-width: 51rem)").matches) {
       form.querySelector(".preview-panel").scrollIntoView({ block: "nearest" });
     }
