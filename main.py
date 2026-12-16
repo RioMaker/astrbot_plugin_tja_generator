@@ -50,6 +50,7 @@ from .chat_audio import (
     USAGE_TEXT,
     ChatAudio,
     ChatAudioError,
+    ChatChart,
     CommandSpec,
     audio_message_id,
     extract_chat_audio,
@@ -66,6 +67,7 @@ from .page_config import apply_page_settings, page_defaults, visible_schema
 from .sections import bar_pressures
 from .song_source import SongAudio, fetch_song
 from .specialists import Mayoi, specialist_for
+from .tja_import import load_chart
 from .video import VideoRenderError, render_mp4
 
 PLUGIN_NAME = "astrbot_plugin_tja_generator"
@@ -987,10 +989,38 @@ class TjaGenerator(Star):
         path = await run_worker(_save_chat_video, self.data_dir, payload)
         return path, payload
 
+    async def _import_video(self, event, source, args, folder):
+        base = ChartRequest.from_config(
+            {**self.config, "input_mode": "parameters"},
+            self.data_dir,
+            self.audio_extensions,
+        )
+        chart, notice = await run_worker(load_chart, source, args, base)
+        await self._notify(event, notice)
+        try:
+            payload = await run_worker(
+                render_mp4, chart, chart.timeline.bars, for_chat=True
+            )
+        except subprocess.CalledProcessError as exc:
+            raise VideoRenderError("原谱视频编码失败，请检查谱面和配乐。") from exc
+        # Imports are transient, including the MP4 handed to the chat adapter.
+        path = folder / "preview.mp4"
+        await run_worker(path.write_bytes, payload)
+        try:
+            await self._send_video(event, path, payload)
+        except Exception:  # noqa: BLE001
+            logger.exception("发送导入谱面视频失败")
+            return "谱面视频已生成，但发送失败，请稍后重试。"
+        return None
+
     async def _chat_job(self, event: AstrMessageEvent, raw_args: str, limits: Limits):
         with TemporaryDirectory(prefix="tja-chat-") as directory:
             folder = Path(directory)
-            audio = await extract_chat_audio(event, folder, command_args=raw_args)
+            audio = await extract_chat_audio(
+                event, folder, command_args=raw_args, allow_chart=True
+            )
+            if isinstance(audio, ChatChart):
+                return await self._import_video(event, audio, raw_args, folder)
             if not raw_args and audio is None:
                 return None if await self._send_help_image(event) else USAGE_TEXT
 
@@ -1020,7 +1050,7 @@ class TjaGenerator(Star):
 
     @filter.command("tja", alias={"TJA"})
     async def cmd_tja(self, event: AstrMessageEvent):
-        """发 /tja 歌名 自动生成整首或片段，引用音频发 /tja 配谱，/tja <BPM> 生成练习谱。"""
+        """引用含 TJA 和配乐的谱包发 /tja 渲染原谱。也可按歌名、引用音频或 BPM 制谱。"""
         event.stop_event()
         raw_args = extract_command_args(getattr(event, "message_str", "") or "")
         if raw_args.casefold() in {"help", "帮助"} or (

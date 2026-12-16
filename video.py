@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, BinaryIO
 from .chart import (
     BEATS_PER_MEASURE,
     DEFAULT_VIDEO_FPS,
+    MAX_SONG_SECONDS,
     SUPPORTED_VIDEO_FPS,
     ChartRequest,
 )
@@ -21,6 +22,7 @@ from .chart import (
     notes_in_bars as _notes_in_bars,
 )
 from .specialists import SPECIALISTS
+from .tja_import import ImportedChart
 
 if TYPE_CHECKING:
     from PIL import Image, ImageDraw, ImageFont
@@ -74,6 +76,8 @@ _FPS_MAXRATE = {
 
 
 def _lead_in(chart: ChartRequest) -> float:
+    if isinstance(chart, ImportedChart):
+        return max(LEAD_IN, -chart.offset)
     # Named tracks keep their source timeline, including quiet intros and tails.
     return LEAD_IN if chart.song_duration is None else -chart.offset
 
@@ -323,6 +327,34 @@ def _hit_circle_sprite() -> tuple[Image.Image, Image.Image]:
     return ring.convert("RGB"), ring.getchannel("A")
 
 
+def _play_notes(chart, bars):
+    if isinstance(chart, ImportedChart):
+        return chart.timeline.notes
+    return _notes_in_bars(bars, chart.last_measure_beats, chart.meter_units)
+
+
+def _draw_rolls(draw, rolls, seconds, hit_x, hit_y, width):
+    for roll in rolls:
+        if roll.end <= seconds:
+            continue
+        speed = PIXELS_PER_BAR * roll.speed
+        x = hit_x + round(max(0, roll.start - seconds) * speed)
+        if x > width + 32:
+            continue
+        tail = hit_x + round((roll.end - seconds) * speed)
+        radius = 28 if roll.kind == "6" else 20
+        color = "#ff9168" if roll.kind in "79" else "#ffcd55"
+        draw.rounded_rectangle(
+            (x - radius, hit_y - radius, tail + radius, hit_y + radius),
+            radius,
+            fill=color,
+            outline="#ffffff",
+            width=3,
+        )
+        for dx in (-6, 6):
+            draw.ellipse((x + dx - 2, hit_y - 4, x + dx + 2, hit_y + 1), fill="#382419")
+
+
 def _write_frames(
     stream: BinaryIO,
     chart: ChartRequest,
@@ -349,7 +381,7 @@ def _write_frames(
     hit_ring_rgb, hit_ring_mask = _hit_circle_sprite()
     ring_half = hit_ring_rgb.width // 2
 
-    notes = _notes_in_bars(bars, chart.last_measure_beats, chart.meter_units)
+    notes = _play_notes(chart, bars)
     positions = [position for position, _ in notes]
     hit_x, hit_y = 61, LANE_HEIGHT // 2
     lane_width = WIDTH - LANE_X
@@ -361,7 +393,13 @@ def _write_frames(
             chart.bpm_at(p) * speed * PIXELS_PER_BAR / 240
             for p, speed in zip(positions, chart.hit_scrolls, strict=True)
         ]
-        lookahead = (lane_width - hit_x + 30) / min(velocities)
+        # A single very slow note must not force scanning the whole song per frame.
+        arrivals = sorted(
+            (when - (lane_width - hit_x + 30) / speed, i)
+            for i, (when, speed) in enumerate(zip(hit_times, velocities, strict=True))
+        )
+        entering = 0
+        visible = set()
     bar_lines = chart.bar_lines
     lane_base = Image.new("RGB", (lane_width, LANE_HEIGHT), "#252629")
     lane_edges = ImageDraw.Draw(lane_base)
@@ -370,16 +408,22 @@ def _write_frames(
         (0, LANE_HEIGHT - 15, lane_width - 1, LANE_HEIGHT - 1), fill="#222327"
     )
 
-    measure_count = chart.clock_measures
-    bar_pressures = chart.bar_pressures or (chart.pressure,) * measure_count
     steps = BEATS_PER_MEASURE if chart.beat_bpms else 1
-    states = [
-        (
-            chart.bpm_at(i / steps),
-            bar_pressures[min(i // steps, len(bar_pressures) - 1)],
-        )
-        for i in range(chart.beats if chart.beat_bpms else measure_count)
-    ]
+    if isinstance(chart, ImportedChart):
+        state_times = chart.timeline.times
+        states = [(bpm, chart.pressure) for bpm in chart.timeline.rates]
+    else:
+        measure_count = chart.clock_measures
+        bar_pressures = chart.bar_pressures or (chart.pressure,) * measure_count
+        count = chart.beats if chart.beat_bpms else measure_count
+        state_times = [chart.seconds_at(i / steps) for i in range(count)]
+        states = [
+            (
+                chart.bpm_at(i / steps),
+                bar_pressures[min(i // steps, len(bar_pressures) - 1)],
+            )
+            for i in range(count)
+        ]
 
     @lru_cache(maxsize=4)
     def background(bpm: float, pressure: str) -> Image.Image:
@@ -396,10 +440,10 @@ def _write_frames(
     for frame in range(frame_count):
         seconds = frame / render_fps - lead_in
         chart_position = chart.position_at(seconds)
-        index = min(max(0, floor(chart_position * steps)), len(states) - 1)
+        index = max(0, bisect_right(state_times, seconds) - 1)
         state = states[index]
         bg_rgb = background(*state)
-        elapsed = seconds - chart.seconds_at(index / steps)
+        elapsed = seconds - state_times[index]
         if index and elapsed < HUD_FADE_SECONDS and state != states[index - 1]:
             previous = background(*states[index - 1])
             image = Image.blend(previous, bg_rgb, elapsed / HUD_FADE_SECONDS)
@@ -417,15 +461,24 @@ def _write_frames(
             if hit_x <= x < lane_width:
                 draw.line((x, 4, x, LANE_HEIGHT - 5), fill="#797a7c", width=2)
         lane.paste(hit_ring_rgb, (hit_x - ring_half, hit_y - ring_half), hit_ring_mask)
+        if isinstance(chart, ImportedChart):
+            _draw_rolls(draw, chart.timeline.rolls, seconds, hit_x, hit_y, lane_width)
 
         played = bisect_right(positions, chart_position)
         if chart.hit_scrolls:
-            visible_end = bisect_right(hit_times, seconds + lookahead)
+            while entering < len(arrivals) and arrivals[entering][0] <= seconds:
+                visible.add(arrivals[entering][1])
+                entering += 1
+            visible = {i for i in visible if i >= played}
+            if len(visible) > 512:
+                raise VideoRenderError("同时显示的音符过多，请检查谱面滚动速度。")
+            indices = sorted(visible, reverse=True)
         else:
             visible_end = bisect_right(
                 positions, chart_position + (lane_width - hit_x + 30) / PIXELS_PER_BAR
             )
-        for index in range(visible_end - 1, played - 1, -1):
+            indices = range(visible_end - 1, played - 1, -1)
+        for index in indices:
             position, kind = notes[index]
             distance = (
                 (hit_times[index] - seconds) * velocities[index]
@@ -548,11 +601,19 @@ def _write_hit_track(
     }
 
     track = np.zeros(round(duration * SAMPLE_RATE), dtype=np.float32)
-    for position, note in _notes_in_bars(
-        bars, chart.last_measure_beats, chart.meter_units
-    ):
+    strikes = [(chart.seconds_at(p), note) for p, note in _play_notes(chart, bars)]
+    if isinstance(chart, ImportedChart):
+        for roll in chart.timeline.rolls:
+            strikes.extend(
+                (
+                    roll.start + (roll.end - roll.start) * i / roll.strikes,
+                    "3" if roll.kind == "6" else "1",
+                )
+                for i in range(roll.strikes)
+            )
+    for seconds, note in strikes:
         sound = samples["don" if note in "13" else "ka"]
-        start = round((_lead_in(chart) + chart.seconds_at(position)) * SAMPLE_RATE)
+        start = round((_lead_in(chart) + seconds) * SAMPLE_RATE)
         if start >= len(track):
             continue
         stop = min(start + len(sound), len(track))
@@ -611,7 +672,9 @@ def _encode_command(
     for_chat: bool = False,
 ) -> list[str]:
     maxrate, bufsize = _FPS_MAXRATE.get(fps, ("2000k", "4000k"))
-    if for_chat and chart.song_duration is not None:
+    if for_chat and (
+        chart.song_duration is not None or isinstance(chart, ImportedChart)
+    ):
         # Reserve AAC, container and VBV overhead before encoding a long track.
         budget = floor(MAX_VIDEO_BYTES * 8 * 0.92 / (duration + 2) / 1000) - 128
         rate = min(int(maxrate[:-1]), max(1, budget))
@@ -757,6 +820,50 @@ def _encode(
         raise write_error
 
 
+def _import_duration(chart: ImportedChart, encoder: str) -> float:
+    # Count decoded samples so a bad duration tag cannot clip the intro or outro.
+    rate = 8000
+    try:
+        probe = subprocess.run(
+            [
+                encoder,
+                "-nostdin",
+                "-v",
+                "error",
+                "-protocol_whitelist",
+                "file",
+                "-f",
+                AUDIO_FORMATS[chart.audio_path.suffix[1:]],
+                "-i",
+                str(chart.audio_path),
+                "-map",
+                "0:a:0",
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                str(rate),
+                "-t",
+                str(MAX_SONG_SECONDS + 1),
+                "-f",
+                "u8",
+                "pipe:1",
+            ],
+            capture_output=True,
+            timeout=30,
+            check=True,
+        )
+    except subprocess.SubprocessError as exc:
+        raise VideoRenderError("无法解码谱包配乐，请检查 OGG/MP3 文件。") from exc
+    seconds = len(probe.stdout) / rate
+    if not seconds or chart.offset >= chart.duration or -chart.offset >= seconds:
+        raise VideoRenderError("配乐为空或与谱面没有重叠，请检查 OFFSET 和配乐。")
+    duration = _lead_in(chart) + max(chart.duration + TAIL, chart.offset + seconds)
+    if seconds > MAX_SONG_SECONDS or duration > MAX_SONG_SECONDS + LEAD_IN + TAIL:
+        raise VideoRenderError("谱包播放时长超过 10 分钟，请分段导入。")
+    return duration
+
+
 def render_mp4(
     chart: ChartRequest, bars: list[str], *, for_chat: bool = False
 ) -> bytes:
@@ -767,9 +874,12 @@ def render_mp4(
     # Chat and WebUI share admission before decoding. Each renderer has its own
     # temporary directory, frame buffers and FFmpeg process.
     try:
-        frame_count = ceil(
-            (chart.song_duration or (LEAD_IN + chart.duration + TAIL)) * fps
+        seconds = (
+            _import_duration(chart, encoder)
+            if isinstance(chart, ImportedChart)
+            else chart.song_duration or (LEAD_IN + chart.duration + TAIL)
         )
+        frame_count = ceil(seconds * fps)
         duration = frame_count / fps
         with TemporaryDirectory(prefix="tja-preview-") as directory:
             output = Path(directory) / "preview.mp4"

@@ -2,3 +2,4 @@ aiohttp>=3.9,<4
 numpy>=1.26
 onnxruntime>=1.23.2,<2
 Pillow>=11.2.1
+pybit7z>=1.3.0,<2

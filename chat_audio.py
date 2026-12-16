@@ -21,6 +21,7 @@ from urllib.request import url2pathname
 from .audio_analysis import MAX_MODEL_BPM, MIN_MODEL_BPM
 from .chart import ChartConfigError
 from .specialists import SPECIALISTS, Mayoi, specialist_for
+from .tja_bundle import ARCHIVES, MUSIC
 
 MAX_CHAT_AUDIO_BYTES = 50 * 1024 * 1024
 _DOWNLOAD_CHUNK = 64 * 1024
@@ -106,6 +107,7 @@ _OPTION_NAME = re.compile(
 )
 
 SONG_HELP = (
+    "· 引用含 TJA 和 OGG/MP3 的 ZIP、7z、RAR 或 TAR 谱包发 /tja，按原谱生成视频，不存档。\n"
     "按歌名制谱\n"
     "· /tja 千本桜 默认整首，冷却中提示剩余时间并自动选段。\n"
     "· /tja 千本桜 黒うさP 片段 9.5 里 可直接试看片段。\n"
@@ -175,6 +177,12 @@ class ChatAudio:
     name: str
     title_hint: str
     source_kind: str
+
+
+@dataclass(frozen=True)
+class ChatChart:
+    path: Path
+    audio: Path | None = None
 
 
 def rating_to_level_and_constant(value: float) -> tuple[int, float]:
@@ -606,7 +614,17 @@ def _component_kind(component: Any) -> str:
 
 def _extract_component_data(component: Any) -> dict[str, Any]:
     data: dict[str, Any] = {}
-    for key in ("file_id", "file", "file_", "url", "path", "name", "busid", "base64"):
+    for key in (
+        "file_id",
+        "file",
+        "file_",
+        "url",
+        "path",
+        "name",
+        "file_name",
+        "busid",
+        "base64",
+    ):
         if key == "file" and _component_kind(component) == "file":
             # Avoid triggering AstrBot File.file synchronous download warning inside event loop.
             value = getattr(component, "file_", None)
@@ -1012,21 +1030,83 @@ def _same_conversation(event: Any, message: Mapping) -> bool:
     return True
 
 
+def _file_name(data: Mapping) -> str:
+    name = str(data.get("name") or data.get("file_name") or data.get("file") or "")
+    if name.startswith(("base64:", "data:")):
+        return ""
+    return name.split("?", 1)[0].lower()
+
+
+def _chart_files(parts, *, raw=False):
+    find = _find_candidate_in_raw_segments if raw else _find_candidate_in_components
+    return [item for part in parts if (item := find([part])) and item[0] == "file"]
+
+
+async def _quoted_chart(event, folder, files, reply_id, raw_segments):
+    for item in files:
+        name = _file_name(item[2])
+        suffix = next((ext for ext in ARCHIVES if name.endswith(ext)), None)
+        if suffix:
+            path = folder / ("pack" + suffix)
+            try:
+                await _stage_candidate(event, item, path, reply_id, raw_segments)
+            except ChatAudioError as exc:
+                if "超过" in str(exc):
+                    raise ChatAudioError("压缩包不得超过 50 MiB。") from exc
+                raise ChatAudioError(
+                    "无法读取谱包，请重新上传并引用压缩包发送 /tja。"
+                ) from exc
+            return ChatChart(path)
+    charts = [f for f in files if _file_name(f[2]).endswith(".tja")]
+    if not charts:
+        return None
+    songs = [f for f in files if _file_name(f[2]).endswith(MUSIC)]
+    if len(charts) != 1 or len(songs) != 1:
+        raise ChatAudioError(
+            "请把一份 TJA 和对应的 OGG/MP3 一起发送，或打包后引用压缩包发 /tja。"
+        )
+    chart = folder / "direct.tja"
+    music = folder / ("music" + Path(_file_name(songs[0][2])).suffix)
+    await _stage_candidate(event, charts[0], chart, reply_id, raw_segments)
+    await _stage_candidate(event, songs[0], music, reply_id, raw_segments)
+    return ChatChart(chart, music)
+
+
 async def extract_chat_audio(
-    event: Any, work_dir: Path, *, command_args: str = "", original_id: str = ""
-) -> ChatAudio | None:
-    """Locate and fetch an attached or quoted voice/audio clip from a chat event."""
+    event: Any,
+    work_dir: Path,
+    *,
+    command_args: str = "",
+    original_id: str = "",
+    allow_chart: bool = False,
+) -> ChatAudio | ChatChart | None:
+    """Fetch an attachment. Only /tja can opt into importing an existing chart."""
     chain = [] if original_id else _message_chain(event)
 
     candidate = _find_candidate_in_components(chain)
     reply_id = original_id or _find_reply_id(event, chain)
     reply_sender = ""
+    files = _chart_files(chain) if allow_chart else []
+    wanted = ()
+    # One file can accompany the command while the other is in its quotation.
+    if len(files) == 1 and _file_name(files[0][2]).endswith((".tja", *MUSIC)):
+        wanted = MUSIC if _file_name(files[0][2]).endswith(".tja") else (".tja",)
 
-    if candidate is None:
+    if candidate is None or wanted:
         for seg in chain:
             if _component_kind(seg) == "reply":
                 reply_sender = str(getattr(seg, "sender_nickname", "") or "")
                 quoted_chain = list(getattr(seg, "chain", None) or ())
+                if wanted:
+                    quoted = _chart_files(quoted_chain)
+                    files.extend(
+                        item for item in quoted if _file_name(item[2]).endswith(wanted)
+                    )
+                    if quoted:
+                        wanted = ()
+                    break
+                if allow_chart:
+                    files = _chart_files(quoted_chain)
                 candidate = _find_candidate_in_components(
                     quoted_chain, sender_name=reply_sender
                 )
@@ -1034,34 +1114,86 @@ async def extract_chat_audio(
                     break
 
     raw_reply_segments: list[dict[str, Any]] | None = None
-    if candidate is None and reply_id is not None:
+    if (candidate is None or wanted) and reply_id is not None:
         msg_id: int | str = int(reply_id) if reply_id.isdigit() else reply_id
         fetched_msg = await _call_action(event, "get_msg", message_id=msg_id)
         if fetched_msg:
-            if original_id and not _same_conversation(event, fetched_msg):
+            if (original_id or allow_chart) and not _same_conversation(
+                event, fetched_msg
+            ):
                 raise ChatAudioError("原音频消息已失效。")
             raw_reply_segments, fetched_sender = _raw_segments_from_get_msg(fetched_msg)
-            reply_sender = reply_sender or fetched_sender
-            candidate = _find_candidate_in_raw_segments(
-                raw_reply_segments, sender_name=reply_sender
-            )
+            if wanted:
+                quoted = _chart_files(raw_reply_segments, raw=True)
+                files.extend(
+                    item for item in quoted if _file_name(item[2]).endswith(wanted)
+                )
+            else:
+                if allow_chart:
+                    files = _chart_files(raw_reply_segments, raw=True)
+                reply_sender = reply_sender or fetched_sender
+                candidate = _find_candidate_in_raw_segments(
+                    raw_reply_segments, sender_name=reply_sender
+                )
 
     if candidate is None:
         return None
+    if files:
+        bundle = await _quoted_chart(
+            event, work_dir, files, reply_id, raw_reply_segments
+        )
+        if bundle:
+            return bundle
     if command_args:
         # Resolve conflicts and bad parameters before downloading a quoted file.
         parse_tja_command(command_args, has_audio=True)
 
-    kind, component, data, sender_name = candidate
+    kind, _, data, _ = candidate
     raw_name = str(data.get("name") or data.get("file_name") or data.get("file") or "")
     if kind == "file" and _is_rejected_file_name(raw_name):
         raise ChatAudioError("被引用的文件不是支持的音频格式。")
 
     raw_target = work_dir / "raw_audio.bin"
+    raw_name, sender_name, raw_reply_segments = await _stage_candidate(
+        event, candidate, raw_target, reply_id, raw_reply_segments
+    )
+    if allow_chart and kind == "file":
+        # Some adapters only provide a token until get_msg resolves the attachment.
+        with raw_target.open("rb") as stream:
+            header = stream.read(264)
+        for magic, suffix in (
+            (b"PK\x03\x04", ".zip"),
+            (b"7z\xbc\xaf'\x1c", ".7z"),
+            (b"Rar!\x1a\x07", ".rar"),
+            (b"\x1f\x8b", ".tgz"),
+            (b"BZh", ".tbz2"),
+            (b"\xfd7zXZ\x00", ".txz"),
+        ):
+            if header.startswith(magic):
+                return ChatChart(raw_target.rename(work_dir / ("pack" + suffix)))
+        if header[257:262] == b"ustar":
+            return ChatChart(raw_target.rename(work_dir / "pack.tar"))
+    return await _finish_audio(
+        event,
+        raw_target,
+        raw_name,
+        sender_name,
+        kind,
+        data,
+        reply_id,
+        raw_reply_segments,
+    )
+
+
+async def _stage_candidate(event, candidate, raw_target, reply_id, raw_reply_segments):
+    kind, component, data, sender_name = candidate
+    raw_name = str(data.get("name") or data.get("file_name") or data.get("file") or "")
     staged = False
 
     # 1) Try AstrBot component helper first (e.g. Record.convert_to_file_path / File.get_file).
-    if component is not None:
+    if component is not None and not (
+        kind == "file" and _http_url(str(data.get("url", "")))
+    ):
         staged = await _try_component_fetch(component, kind, raw_target)
 
     # 2) Try direct URL / base64 / path on the component data.
@@ -1075,6 +1207,8 @@ async def extract_chat_audio(
             msg_id = int(reply_id) if reply_id.isdigit() else reply_id
             fetched_msg = await _call_action(event, "get_msg", message_id=msg_id)
             if fetched_msg:
+                if not _same_conversation(event, fetched_msg):
+                    raise ChatAudioError("引用的文件不属于当前会话。")
                 raw_reply_segments, fetched_sender = _raw_segments_from_get_msg(
                     fetched_msg
                 )
@@ -1082,6 +1216,17 @@ async def extract_chat_audio(
                 raw_candidate = _find_candidate_in_raw_segments(
                     raw_reply_segments, sender_name=sender_name
                 )
+                if kind == "file":
+                    matches = _chart_files(raw_reply_segments, raw=True)
+                    if len(matches) > 1:
+                        raw_candidate = next(
+                            (
+                                f
+                                for f in matches
+                                if _file_name(f[2]) == _file_name(data)
+                            ),
+                            None,
+                        )
                 if raw_candidate is not None and raw_candidate[0] == kind:
                     merged_data = {**raw_candidate[2], **merged_data}
                     raw_name = raw_name or str(
@@ -1140,6 +1285,13 @@ async def extract_chat_audio(
             "无法读取引用消息中的语音或音频，可能已过期或协议端不支持下载。"
         )
 
+    return raw_name, sender_name, raw_reply_segments
+
+
+async def _finish_audio(
+    event, raw_target, raw_name, sender_name, kind, data, reply_id, raw_reply_segments
+):
+    work_dir = raw_target.parent
     # If the staged record is SILK and protocol supports get_record transcode, try get_record(wav) first if decoding fails.
     try:
         playable_path, ext = await _normalize_to_playable_audio(
