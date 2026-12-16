@@ -4,3 +4,6 @@ models/audio8/**/policy.json -text
 models/audio8/**/*.onnx binary
 models/swift32/**/*.onnx binary
 models/overtake/**/*.onnx binary
+models/mayoi/**/*.onnx binary
+# Exported JSON uses CRLF on every host. Keep the training manifest's hashes.
+models/mayoi/**/*.json -text whitespace=cr-at-eol

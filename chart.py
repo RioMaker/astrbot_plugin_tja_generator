@@ -5,6 +5,7 @@ from bisect import bisect_right
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
+from itertools import accumulate
 from pathlib import Path
 
 BEATS_PER_MEASURE = 4
@@ -237,17 +238,23 @@ def _configured_video_fps(config: Mapping) -> int:
     return value
 
 
-def notes_in_bars(bars: list[str], last_measure_beats: int) -> list[tuple[float, str]]:
-    """Hit positions in full 4/4 measures, including a possible partial tail."""
+def notes_in_bars(
+    bars: list[str], last_measure_beats: int, meter_units: tuple[int, ...] = ()
+) -> list[tuple[float, str]]:
+    """Hit positions on the four-beat clock, independent of written meter."""
     notes = []
+    start = 0.0
     for bar_index, bar in enumerate(bars):
         beats = last_measure_beats if bar_index == len(bars) - 1 else BEATS_PER_MEASURE
-        bar_fraction = beats / BEATS_PER_MEASURE
+        bar_fraction = (
+            meter_units[bar_index] / 16 if meter_units else beats / BEATS_PER_MEASURE
+        )
         notes.extend(
-            (bar_index + bar_fraction * slot / len(bar), note)
+            (start + bar_fraction * slot / len(bar), note)
             for slot, note in enumerate(bar)
             if note != "0"
         )
+        start += bar_fraction
     return notes
 
 
@@ -279,10 +286,25 @@ class ChartRequest:
     song_duration: float | None = None
     # Only populated when a confirmed tempo change falls inside a measure.
     beat_bpms: tuple[float, ...] | None = None
+    # Written measure lengths in sixteenth notes. Tempo data stays on the
+    # original audio clock even when a barline falls between two beats.
+    meter_units: tuple[int, ...] = ()
 
     @property
     def measures(self) -> int:
+        return len(self.meter_units) or self.clock_measures
+
+    @property
+    def clock_measures(self) -> int:
         return (self.beats + BEATS_PER_MEASURE - 1) // BEATS_PER_MEASURE
+
+    @cached_property
+    def bar_lines(self) -> tuple[float, ...]:
+        if self.meter_units:
+            if min(self.meter_units) < 1 or sum(self.meter_units) != self.beats * 4:
+                raise ChartConfigError("变拍小节长度与总拍数不符。")
+            return tuple(i / 16 for i in accumulate(self.meter_units, initial=0))
+        return (*range(self.measures), self.beats / BEATS_PER_MEASURE)
 
     @property
     def last_measure_beats(self) -> int:
@@ -295,16 +317,16 @@ class ChartRequest:
             if len(self.beat_bpms) != self.beats:
                 raise ChartConfigError("逐拍速度与总拍数不一致。")
             starts = [0.0]
-            for i in range(self.measures * BEATS_PER_MEASURE):
+            for i in range(self.clock_measures * BEATS_PER_MEASURE):
                 bpm = self.beat_bpms[min(i, self.beats - 1)]
                 if not math.isfinite(bpm) or bpm <= 0:
                     raise ChartConfigError("节拍速度应为正数。")
                 starts.append(starts[-1] + 60 / bpm)
             return tuple(starts)
         if not self.bar_bpms:
-            return tuple(i * (240 / self.bpm) for i in range(self.measures + 1))
+            return tuple(i * (240 / self.bpm) for i in range(self.clock_measures + 1))
         starts = [0.0]
-        for i in range(self.measures):
+        for i in range(self.clock_measures):
             bpm = self.bar_bpms[min(i, len(self.bar_bpms) - 1)]
             if not math.isfinite(bpm) or bpm <= 0:
                 raise ChartConfigError("小节速度应为正数。")
@@ -443,15 +465,32 @@ class ChartRequest:
         last_beats = self.last_measure_beats
         tempo = self.bpm
         for i, bar in enumerate(bars):
-            rate = self.bpm_at(i)
+            rate = self.bpm_at(self.bar_lines[i])
             if rate != tempo:
                 tempo = rate
                 measures.append(f"#BPMCHANGE {tempo}")
             beats = last_beats if i == len(bars) - 1 else BEATS_PER_MEASURE
-            if beats != BEATS_PER_MEASURE:
+            if self.meter_units:
+                units = self.meter_units[i]
+                if not i or units != self.meter_units[i - 1]:
+                    measures.append(f"#MEASURE {units}/16")
+            elif beats != BEATS_PER_MEASURE:
                 measures.append(f"#MEASURE {last_beats}/{BEATS_PER_MEASURE}")
             changes = {}
-            if self.beat_bpms:
+            if self.meter_units and (self.beat_bpms or self.bar_bpms):
+                # Split at exact beat boundaries, including changes halfway
+                # through an odd measure, without quantizing existing notes.
+                origin = int(self.bar_lines[i] * 16)
+                cuts = {
+                    j - origin: self.bpm_at(j / 16)
+                    for j in range((origin // 4 + 1) * 4, origin + units, 4)
+                    if self.bpm_at(j / 16) != self.bpm_at((j - 1) / 16)
+                }
+                if cuts:
+                    stride = units // math.gcd(len(bar), units)
+                    bar = "".join(d + "0" * (stride - 1) for d in bar)
+                    changes = {j * len(bar) // units: v for j, v in cuts.items()}
+            elif self.beat_bpms:
                 start = i * BEATS_PER_MEASURE
                 rates = self.beat_bpms[start : start + beats]
                 if any(b != rate for b in rates):

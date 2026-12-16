@@ -21,6 +21,7 @@ from .chart import (
     audio_difficulty_constant,
     configured_difficulty_constant,
 )
+from .mayoi import Mayoi
 
 MAX_BEATS = 8 * BEATS_PER_MEASURE
 MAX_EXTENDED_BEATS = MAX_TEMPLATE_MEASURES * BEATS_PER_MEASURE
@@ -349,14 +350,16 @@ class GenerationOptions:
         bar_subdivisions: tuple[int, ...] | None = None,
         bar_rhythm_roles: tuple[str, ...] | None = None,
         allowed_subdivisions: tuple[int, ...] | None = None,
+        specialist: str | None = None,
     ) -> "GenerationOptions":
         max_beats = MAX_EXTENDED_BEATS if allow_extended else MAX_BEATS
         if allow_extended and chart.song_duration is not None:
             max_beats = MAX_SONG_BEATS
         if chart.beats > max_beats:
             raise ChartConfigError(f"当前模型支持生成 1～{max_beats} 拍的谱面。")
-        if not 120 <= chart.bpm <= 240:
-            raise ChartConfigError("当前模型的 BPM 范围为 120～240。")
+        min_bpm = Mayoi.min_bpm if specialist == Mayoi.name else 120
+        if not min_bpm <= chart.bpm <= 240:
+            raise ChartConfigError(f"当前模型的 BPM 范围为 {min_bpm}～240。")
         if chart.course not in ("Oni", "Edit"):
             raise ChartConfigError("当前模型支持鬼（Oni）和里（Edit）难度。")
 
@@ -461,6 +464,7 @@ class GenerationOptions:
             raise ChartConfigError("累计概率阈值（Top-p）应为 0.01～1.0。")
         return cls(
             pressure=pressure,
+            specialist=specialist,
             style=style,
             subdivision=subdivision_int,
             source_constant=constant or None,

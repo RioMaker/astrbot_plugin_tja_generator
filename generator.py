@@ -13,7 +13,7 @@ from .first8 import FirstEightModel, GenerationOptions
 from .r7_pack import PACK
 from .releases import LEGACY, RELEASES, STABLE, score_report
 from .sections import summary
-from .specialists import SPECIALISTS, specialist_catalog, specialist_for
+from .specialists import SPECIALISTS, Mayoi, specialist_catalog, specialist_for
 
 
 class InferenceBusyError(RuntimeError):
@@ -131,7 +131,10 @@ class ChartGenerator:
             raise InferenceBusyError("正在生成另一份谱面，请稍后再试。")
         try:
             model: FirstEightModel | AudioEightModel = self._parameters
-            if chart.mode == "audio":
+            specialist = None
+            if options.specialist is not None:
+                specialist = self._specialists[specialist_for(options.specialist).name]
+            if chart.mode == "audio" and not isinstance(specialist, Mayoi):
                 if (
                     options.expected_version is not None
                     and options.expected_version != self._audio.release.id
@@ -144,11 +147,10 @@ class ChartGenerator:
                         "当前 Audio8 R1 不支持指定配色，请去掉风格和温度后重试。"
                     )
                 model = self._audio
-            specialist = None
-            if options.specialist is not None:
-                specialist = self._specialists[specialist_for(options.specialist).name]
             if on_start is not None:
                 on_start()
+            if isinstance(specialist, Mayoi):
+                return specialist.generate(chart, options)
             result = model.generate(chart, options)
             if specialist is None:
                 return result

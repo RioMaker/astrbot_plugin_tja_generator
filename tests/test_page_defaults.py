@@ -97,7 +97,8 @@ class PageDefaultTests(unittest.IsolatedAsyncioTestCase):
     async def test_specialist_is_separate_from_releases_and_page_defaults(self):
         catalog = await self.plugin.models()
         models = {m["code"]: m for m in catalog["specialists"]}
-        self.assertEqual(set(models), {"滚奏", "超车"})
+        self.assertEqual(set(models), {"滚奏", "超车", "里魔宵月"})
+        self.assertTrue(models["里魔宵月"]["standalone"])
         for name, version in (("滚奏", "S1"), ("超车", "C1")):
             self.assertEqual(models[name]["name"], name)
             self.assertEqual(models[name]["version"], version)
@@ -109,6 +110,12 @@ class PageDefaultTests(unittest.IsolatedAsyncioTestCase):
         payload = {"settings": settings, "render_video": False}
         generate = self.plugin.generate
         main = await self.post(generate, payload)
+        special = await self.post(generate, dict(payload, specialist="里魔宵月"))
+        self.assertEqual(special["model_name"], "里魔宵月")
+        self.assertEqual(special["model_version"], "M1")
+        self.assertNotIn("base_model", special)
+        self.assertEqual(sum(special["meter_units"]), 32 * 4)
+        self.assertIn("#MEASURE", special["tja"])
         other = await self.post(generate, dict(payload, specialist="滚奏"))
         self.assertEqual(other["base_model"], main["model"])
         self.assertEqual(other["model_version"], "S1")

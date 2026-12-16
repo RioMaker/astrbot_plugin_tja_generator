@@ -64,7 +64,7 @@ from .history import ChartHistory, archive_limit, chat_scope
 from .page_config import apply_page_settings, page_defaults, visible_schema
 from .sections import bar_pressures
 from .song_source import SongAudio, fetch_song
-from .specialists import specialist_for
+from .specialists import Mayoi, specialist_for
 from .video import VideoRenderError, render_mp4
 
 PLUGIN_NAME = "astrbot_plugin_tja_generator"
@@ -446,7 +446,10 @@ class TjaGenerator(Star):
 
     @staticmethod
     def _page_options(config, chart, parameters, release):
-        extended = chart.mode == "audio" and bool(release.sections)
+        specialist = parameters.get("specialist")
+        extended = chart.mode == "audio" and (
+            specialist == Mayoi.name or bool(release.sections)
+        )
         fit = parameters.get("fit_audio", False)
         if type(fit) is not bool or (fit and not extended):
             raise ChartConfigError("按音频长度取拍数仅用于 R5、R6 和 R7-D 音频配谱。")
@@ -455,7 +458,11 @@ class TjaGenerator(Star):
                 f"R5、R6 和 R7-D 音频配谱最多支持 {MAX_AUDIO_BEATS} 拍。"
             )
         return GenerationOptions.from_config(
-            config, chart, parameters=parameters, allow_extended=extended
+            config,
+            chart,
+            parameters=parameters,
+            allow_extended=extended,
+            specialist=specialist,
         )
 
     def _prepare_page_request(
@@ -463,15 +470,19 @@ class TjaGenerator(Star):
     ) -> tuple[ChartRequest, GenerationOptions]:
         release = self.model.audio_release
         options = self._page_options(config, chart, parameters, release)
-        options = replace(options, specialist=parameters.get("specialist"))
         if chart.mode != "audio" or chart.audio_path is None:
             return chart, options
         options = replace(options, expected_version=release.id)
         fit = parameters.get("fit_audio", False)
-        follow = (
-            release.adaptive and config.get("model", {}).get("audio_timing") == "auto"
-        )
-        if not options.auto_sections and not follow and not fit:
+        follow = (options.specialist == Mayoi.name or release.adaptive) and config.get(
+            "model", {}
+        ).get("audio_timing") == "auto"
+        if (
+            not options.auto_sections
+            and not follow
+            and not fit
+            and options.specialist != Mayoi.name
+        ):
             return chart, options
         pcm, truncated = decode_mono_pcm(chart.audio_path)
         beats = chart.beats
@@ -634,6 +645,7 @@ class TjaGenerator(Star):
             model_run=result["model"],
             model_version=result.get("model_version", ""),
             hit_scrolls=tuple(result.get("hit_scrolls", ())),
+            meter_units=tuple(result.get("meter_units", ())),
             bar_pressures=bar_pressures(result, chart.bar_pressures),
         )
         generation = self.config.get("generation", {})
@@ -684,6 +696,7 @@ class TjaGenerator(Star):
                 )
                 if (
                     chart.mode == "audio"
+                    and options.specialist != Mayoi.name
                     and payload.get("expected_version", options.expected_version)
                     != options.expected_version
                 ):
@@ -765,6 +778,7 @@ class TjaGenerator(Star):
                 request_config,
                 chart,
                 allowed_subdivisions=spec.base_subdivisions,
+                specialist=spec.specialist,
             )
             chart = replace(
                 chart,
@@ -774,7 +788,7 @@ class TjaGenerator(Star):
                 bar_pressures=options.bar_pressures,
                 bar_bpms=(chart.bpm,) * chart.measures,
             )
-            return chart, replace(options, specialist=spec.specialist)
+            return chart, options
 
         # Detect the clock and section grids on the same audio that Audio8 will use.
         release = self.model.audio_release
@@ -802,7 +816,7 @@ class TjaGenerator(Star):
             ANALYSIS_SAMPLE_RATE,
             max_beats=MAX_SONG_BEATS if song else MAX_AUDIO_BEATS,
             bpm=spec.bpm,
-            follow_tempo=release.adaptive,
+            follow_tempo=spec.specialist == Mayoi.name or release.adaptive,
             default_bpm=fallback_bpm,
             difficulty_constant=effective_const,
             truncated=truncated,
@@ -856,11 +870,11 @@ class TjaGenerator(Star):
             bar_subdivisions=analysis.bar_subdivisions,
             bar_rhythm_roles=analysis.bar_rhythm_roles,
             allowed_subdivisions=spec.base_subdivisions,
+            specialist=spec.specialist,
         )
         return chart, replace(
             options,
             audio_pcm=pcm,
-            specialist=spec.specialist,
             expected_version=release.id,
             require_audio_controls=spec.style is not None
             or spec.temperature is not None,

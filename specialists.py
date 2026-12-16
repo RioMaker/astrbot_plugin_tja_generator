@@ -1,12 +1,13 @@
 """Request-only models. Never resolve a chat argument through Audio8 releases."""
 
 from .chart import ChartConfigError
+from .mayoi import Mayoi
 from .overtake import Overtake
 from .swift32 import Swift32
 
 # Register one active implementation per name. Old spellings select that same
 # implementation, never a version chosen by the caller.
-SPECIALISTS = (Swift32, Overtake)
+SPECIALISTS = (Swift32, Overtake, Mayoi)
 
 
 def specialist_for(value: object):
@@ -29,6 +30,7 @@ def specialist_catalog():
             "description": m.description,
             "run": m.run,
             "sha256": m.sha256,
+            "standalone": m is Mayoi,
         }
         for m in SPECIALISTS
     ]

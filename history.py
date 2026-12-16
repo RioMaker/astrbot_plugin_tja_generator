@@ -28,7 +28,7 @@ MIB = 1024 * 1024
 DEFAULT_LIMIT_MB = 1024
 PAGE_SIZE = 10
 _MEDIA = re.compile(r"[0-9a-f]{64}\.(?:wav|ogg|mp3|flac|m4a|aac)")
-_TUPLES = ("bar_pressures", "bar_bpms", "beat_bpms", "hit_scrolls")
+_TUPLES = ("bar_pressures", "bar_bpms", "beat_bpms", "hit_scrolls", "meter_units")
 _UPLOADS = {
     "audio_path": AUDIO_FILES_FIELD,
     "don_sound_path": DON_SOUND_FIELD,

@@ -1,0 +1,27 @@
+{
+  "name": "里魔宵月",
+  "architecture": "Mayoi-EventGRU-1",
+  "run": "20261216-111011-mayoi",
+  "opset": 17,
+  "total": 1258,
+  "gap_matches": 1258,
+  "onnx": "1.21.0",
+  "runtime": "1.23.2",
+  "max_abs_errors": [
+    9.5367431640625e-06,
+    5.7220458984375e-06,
+    3.1888484954833984e-06
+  ],
+  "start": {
+    "prev_note": 5,
+    "prev_duration": 0,
+    "state": "zero [1,80]"
+  },
+  "note_logits_by_gap": "select row of chosen duration token; 0 initial rest, 1..4 TJA notes",
+  "controls": "22 floats per event, src/net.py feature()",
+  "checksums": {
+    "mayoi.onnx": "479cd32d8a03eba61b764a9de1bf64db12a36234397a249b127f0822b5682148",
+    "planner.json": "3bcc76e3eca325af404216b0109da3a1a3c7f3f8daac1a3234df2e03a3d1efc9",
+    "vocab.json": "5e528ed1c28b0d0c1239e5450ded2be6dfa9a281896272243f4d963a86b36a82"
+  }
+}

@@ -349,7 +349,7 @@ def _write_frames(
     hit_ring_rgb, hit_ring_mask = _hit_circle_sprite()
     ring_half = hit_ring_rgb.width // 2
 
-    notes = _notes_in_bars(bars, chart.last_measure_beats)
+    notes = _notes_in_bars(bars, chart.last_measure_beats, chart.meter_units)
     positions = [position for position, _ in notes]
     hit_x, hit_y = 61, LANE_HEIGHT // 2
     lane_width = WIDTH - LANE_X
@@ -362,7 +362,7 @@ def _write_frames(
             for p, speed in zip(positions, chart.hit_scrolls, strict=True)
         ]
         lookahead = (lane_width - hit_x + 30) / min(velocities)
-    bar_lines = [*range(len(bars)), chart.beats / BEATS_PER_MEASURE]
+    bar_lines = chart.bar_lines
     lane_base = Image.new("RGB", (lane_width, LANE_HEIGHT), "#252629")
     lane_edges = ImageDraw.Draw(lane_base)
     lane_edges.rectangle((0, 0, lane_width - 1, 16), fill="#292a2e")
@@ -370,7 +370,7 @@ def _write_frames(
         (0, LANE_HEIGHT - 15, lane_width - 1, LANE_HEIGHT - 1), fill="#222327"
     )
 
-    measure_count = max(1, len(bars))
+    measure_count = chart.clock_measures
     bar_pressures = chart.bar_pressures or (chart.pressure,) * measure_count
     steps = BEATS_PER_MEASURE if chart.beat_bpms else 1
     states = [
@@ -548,7 +548,9 @@ def _write_hit_track(
     }
 
     track = np.zeros(round(duration * SAMPLE_RATE), dtype=np.float32)
-    for position, note in _notes_in_bars(bars, chart.last_measure_beats):
+    for position, note in _notes_in_bars(
+        bars, chart.last_measure_beats, chart.meter_units
+    ):
         sound = samples["don" if note in "13" else "ka"]
         start = round((_lead_in(chart) + chart.seconds_at(position)) * SAMPLE_RATE)
         if start >= len(track):

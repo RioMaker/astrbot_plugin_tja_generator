@@ -43,6 +43,10 @@ function activeVersion() {
   return catalog?.versions.find((item) => item.id === catalog.active);
 }
 
+function selectedSpecialist() {
+  return catalog?.specialists?.find(item => item.code === specialist.value);
+}
+
 const dialog = byId("defaults-dialog");
 let saved = {};
 let previewTimer;
@@ -52,26 +56,32 @@ function updateAudioVisibility() {
   const mode = form.elements.namedItem("input_mode");
   const audio = mode.value === "audio";
   const version = activeVersion();
-  const extra = catalog?.specialists?.find(item => item.code === specialist.value);
+  const extra = selectedSpecialist();
+  const standalone = Boolean(extra?.standalone);
+  form.querySelector('[name="input_mode"][value="parameters"] ~ small').textContent = standalone ? extra.name : "First8";
+  const speed = form.querySelector('[data-setting="chart.bpm"]');
+  if (speed) {
+    const range = standalone ? "生成范围 55～240，练习谱推荐 105" : "生成范围 120～240";
+    speed.querySelector("small").textContent = range;
+    speed.querySelector(".field-name").title = range;
+  }
+  form.querySelector(".advanced-panel summary span").textContent = standalone ? "温度" : "温度、Top-k、Top-p";
   const base = audio ? "Audio8 " + (version?.name || "") : "First8";
   specialist.options[0].textContent = "主模型 · " + base;
   const gridLabel = form.querySelector('[data-setting="model.subdivision"] .field-name');
   if (gridLabel) gridLabel.textContent = extra ? "基础节奏细分" : "节奏细分";
   byId("specialist-hint").textContent = extra
-    ? "沿用 " + base + " 的谱面。" + extra.description
+    ? (standalone ? "" : "沿用 " + base + " 的谱面。") + extra.description
     : "特化模型仅在本页生效，无法存为默认。QQ 用户可在指令里单次选用。";
-  const showControls = audio && version?.style_controls;
-  const adaptive = audio && version?.adaptive;
+  const showControls = audio && (standalone || version?.style_controls);
+  const adaptive = audio && (standalone || version?.adaptive);
   const follow = adaptive && form.elements.namedItem("model.audio_timing")?.value === "auto";
-  const extended = audio && Boolean(version?.section_run);
+  const extended = audio && (standalone || Boolean(version?.section_run));
   byId("fit-option").hidden = !extended;
   const beats = form.querySelector('[data-setting="chart.beats"]');
   if (beats) {
     beats.hidden = extended && byId("fit-audio").checked;
     beats.querySelector("small").textContent = extended ? "本次 1～720 拍，默认值最多 32 拍" : "生成 1～32 拍";
-  }
-  for (const field of form.querySelectorAll('[data-setting="model.audio_big"], [data-setting="model.audio_timing"]')) {
-    field.hidden = !adaptive;
   }
   for (const field of form.querySelectorAll('[data-setting="chart.bpm"], [data-setting="chart.offset"]')) {
     field.hidden = Boolean(follow);
@@ -82,11 +92,26 @@ function updateAudioVisibility() {
   byId("audio-fields").hidden = !audio;
   byId("audio-model").textContent = version ? "Audio8 " + version.name.split(" ")[0] +
     (version.adaptive && version.hashes.gru ? " GRU" : "") : "Audio8";
-  for (const field of form.querySelectorAll('[data-setting="model.pressure"], [data-setting="model.style"], .advanced-panel')) {
-    field.hidden = audio;
+  for (const panel of form.querySelectorAll(".advanced-panel")) panel.hidden = audio;
+  const visible = {
+    "model.subdivision": !standalone,
+    "model.style": !standalone && !audio,
+    "model.pressure": !audio && !standalone,
+    "model.audio_timing": adaptive,
+    "model.audio_big": !standalone && adaptive,
+    "model.audio_style": !standalone && showControls,
+    "sampling.audio_temperature": showControls,
+    "sampling.top_k": !standalone,
+    "sampling.top_p": !standalone,
+  };
+  for (const [key, show] of Object.entries(visible)) {
+    const field = form.querySelector('[data-setting="' + key + '"]');
+    if (field) field.hidden = !show;
   }
-  for (const field of form.querySelectorAll('[data-setting="model.audio_style"], [data-setting="sampling.audio_temperature"]')) {
-    field.hidden = !showControls;
+  if (standalone) {
+    byId("audio-model").textContent = extra.name;
+    byId("audio-version").textContent = "根据速度和音量起伏安排变拍。可用温度调节节奏和配色的随机程度。";
+    return;
   }
   byId("audio-version").textContent = version
     ? catalog.warning || (follow
@@ -445,9 +470,10 @@ function currentSettings() {
 
 function updateSummary(values = currentSettings()) {
   const { bpm, beats } = values.chart;
+  const length = selectedSpecialist()?.standalone ? beats + " 拍" : Math.ceil(beats / 4) + " 小节";
   byId("duration").textContent = values.model.audio_timing === "auto" || !byId("fit-option").hidden && byId("fit-audio").checked
     ? "生成时计算时长" : bpm > 0 && Number.isInteger(beats) && beats > 0
-    ? Math.ceil(beats / 4) + " 小节  ·  " + Number((60 * beats / bpm).toFixed(2)) + " 秒"
+    ? length + "  ·  " + Number((60 * beats / bpm).toFixed(2)) + " 秒"
     : "";
   const custom = values.don_sound.length || values.ka_sound.length;
   byId("sound-summary").textContent = values.video_fps + " FPS · " + (custom ? "自定义音效" : "内置音效");
@@ -614,6 +640,10 @@ function cancelPreview() {
   previewRevision++;
 }
 
+function requestParameters(settings) {
+  return specialist.value ? { settings, specialist: specialist.value } : { settings };
+}
+
 function onEdit() {
   if (!ready) return;
   updateAudioVisibility();
@@ -630,7 +660,7 @@ function onEdit() {
   const revision = previewRevision;
   previewTimer = setTimeout(async () => {
     try {
-      const report = await bridge.apiPost("check", { settings });
+      const report = await bridge.apiPost("check", requestParameters(settings));
       if (revision === previewRevision) previewTemplate(report);
     } catch (error) {
       if (revision === previewRevision) setStatus(error.message || "请重试检查参数。", true);
@@ -673,7 +703,7 @@ checkButton.addEventListener("click", () => {
   if (!ready) return loadSettings();
   if (!validateInputs()) return;
   return runAction("正在检查本次参数…", async () => {
-    previewTemplate(await bridge.apiPost("check", { settings: currentSettings() }));
+    previewTemplate(await bridge.apiPost("check", requestParameters(currentSettings())));
   });
 });
 
@@ -682,13 +712,12 @@ form.addEventListener("submit", async (event) => {
   if (generateButton.disabled || !validateInputs()) return;
   const settings = currentSettings();
   await runAction(settings.render_video ? "正在生成谱面和 MP4…" : "正在生成谱面…", async () => {
-    const payload = { settings };
+    const payload = requestParameters(settings);
     if (!byId("fit-option").hidden && byId("fit-audio").checked) payload.fit_audio = true;
-    if (specialist.value) payload.specialist = specialist.value;
     if (settings.input_mode === "audio" && catalog) payload.expected_version = catalog.active;
     generated = await bridge.apiPost("generate", payload);
     showPreview("已生成", generated.tja, generated.changed_hits, generated.added_hits, generated.overtake_hits);
-    const modelName = generated.base_model
+    const modelName = generated.base_model || generated.meter_units
       ? generated.model_name
       : generated.model_version?.startsWith("audio8-") ? "Audio8 " + (generated.model_name || "") : "First8";
     const additions = generated.added_32 == null ? "" : generated.added_32
@@ -697,6 +726,7 @@ form.addEventListener("submit", async (event) => {
       ? " · 蓝色下划线标出 " + generated.overtake_hits.length + " 处超车" : " · 本段无合适的超车位置";
     const colors = generated.color_style ? " · " + styleNames[generated.color_style] + " · 温度 " + generated.temperature : "";
     generationDetails.textContent = modelName + additions + overtakes + colors + " · " + generated.beats + " 拍 · " + generated.hits + " 打 · 种子 " + generated.seed;
+    if (generated.meter_units) generationDetails.textContent += " · " + generated.meter_units.length + " 小节";
     renderSections(generated);
     if (generated.sections?.length === 0) generationDetails.textContent += generated.model_version === "audio8-r7-d"
       ? " · R7-D 短段不启用长谱校准" : " · 短段沿用 R4 复合跟拍";

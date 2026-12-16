@@ -20,7 +20,7 @@ from urllib.request import url2pathname
 
 from .audio_analysis import MAX_MODEL_BPM, MIN_MODEL_BPM
 from .chart import ChartConfigError
-from .specialists import SPECIALISTS, specialist_for
+from .specialists import SPECIALISTS, Mayoi, specialist_for
 
 MAX_CHAT_AUDIO_BYTES = 50 * 1024 * 1024
 _DOWNLOAD_CHUNK = 64 * 1024
@@ -92,7 +92,7 @@ _SUPPORTED_NOTE_DIVISIONS = frozenset({4, 8, 12, 16, 24, 32, 48})
 _SONG_QUOTES = {'"': '"', "'": "'", "“": "”", "‘": "’"}
 _SONG_AUDIO_CONFLICT = "歌名和引用音频只能选一种。请取消引用，或去掉歌名。"
 _SONG_PREFIX = re.compile(r"^歌名[=＝:：]\s*")
-_SPECIALIST_NAMES = frozenset(model.name for model in SPECIALISTS)
+_SPECIALIST_NAMES = frozenset(model.name for model in SPECIALISTS if model is not Mayoi)
 _AUDIO_STYLES = {
     "偏体力": "stamina",
     "体力": "stamina",
@@ -118,6 +118,8 @@ MODEL_HELP = (
     "  引用音频 /tja 10 超车，练习谱 /tja 180 9.5 模型=超车。\n"
     "· 滚奏会加入 32 分短连。可省略音符限制，填写时须含 32，如【16，32】。\n"
     "  引用音频 /tja 10 滚奏，练习谱 /tja 180 9.5 模型=滚奏。\n"
+    "· /tja 10 模型=里魔宵月 生成变拍练习谱（默认 105 BPM）。\n"
+    "  引用音频可自动判拍。须写模型参数，不能限定细分。\n"
     "· /tjalist 查看本会话的历史谱面，/tjar #1 或 /tjar 曲名 重播。\n"
     "  缺少配乐时可重新引用音频发送 /tjar #1。"
 )
@@ -397,6 +399,28 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
 
         raise CommandUsageError(f"无法识别参数「{token}」。\n{USAGE_TEXT}")
 
+    min_bpm = MIN_MODEL_BPM
+    if specialist is Mayoi:
+        min_bpm = Mayoi.min_bpm
+        course = course or "Edit"
+        if (
+            allowed_subdivisions is not None
+            or style is not None
+            or big_style is not None
+        ):
+            raise CommandUsageError(
+                "里魔宵月自行生成变拍和鼓色，请去掉细分、配色与大饼参数。"
+            )
+        # A single rating also works without a quoted recording. Never
+        # reinterpret the same bare number for other models.
+        if (
+            not has_audio
+            and bpm is None
+            and (
+                not bare_numbers or (len(bare_numbers) == 1 and bare_numbers[0] <= 11.1)
+            )
+        ):
+            bpm = Mayoi.default_bpm
     if allowed_subdivisions is not None:
         required = specialist.required_division if specialist else None
         if 32 in allowed_subdivisions and required != 32:
@@ -414,7 +438,7 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
             rating = bare_numbers[0]
         elif len(bare_numbers) == 2 and bpm is None and rating is None:
             # Tolerate legacy "<bpm> <rating>" ordering if user explicitly typed both numbers.
-            if MIN_MODEL_BPM <= bare_numbers[0] <= MAX_MODEL_BPM:
+            if min_bpm <= bare_numbers[0] <= MAX_MODEL_BPM:
                 bpm, rating = bare_numbers[0], bare_numbers[1]
             else:
                 raise CommandUsageError(
@@ -432,9 +456,9 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
                 raise CommandUsageError(f"参数过多。\n{USAGE_TEXT}")
 
     if bpm is not None:
-        if not math.isfinite(bpm) or not MIN_MODEL_BPM <= bpm <= MAX_MODEL_BPM:
+        if not math.isfinite(bpm) or not min_bpm <= bpm <= MAX_MODEL_BPM:
             raise CommandUsageError(
-                f"BPM 需要在 {int(MIN_MODEL_BPM)}～{int(MAX_MODEL_BPM)} 之间。"
+                f"BPM 需要在 {int(min_bpm)}～{int(MAX_MODEL_BPM)} 之间。"
             )
     elif not has_audio:
         raise CommandUsageError(USAGE_TEXT)
