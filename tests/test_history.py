@@ -64,7 +64,7 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
-    def save(self, path=None, *, title="练习曲", source="record", **kwargs):
+    def save(self, path=None, *, title="练习曲", source="record", scope=None, **kwargs):
         chart = chart_module.ChartRequest.from_config(
             self.config, self.root, SCHEMA["audio_files"]["file_types"]
         )
@@ -88,7 +88,7 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
             result,
             source,
             keep_audio=True,
-            scope=history.chat_scope(_FakeEvent("")),
+            scope=history.chat_scope(_FakeEvent("")) if scope is None else scope,
             message_id="5566" if path else "",
         )
         self.assertFalse(warning)
@@ -145,6 +145,7 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         (listing,) = await self.command(_FakeEvent("/tjalist"), "cmd_tjalist")
         self.assertIn("#1 鼓点", listing)
         self.assertIn("配乐已存", listing)
+        self.assertIn("/tjatja 1", listing)
 
         def verify(replayed, notes, *, for_chat):
             self.assertTrue(for_chat)
@@ -165,6 +166,98 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await self.command(event, "cmd_tjar"), [])
             self.assertIsInstance(event.sent[-1].chain[0], _Video)
         self.assertEqual(self.store.page()["count"], 1)
+
+    async def test_download_original_by_number_or_name_without_audio_or_render(self):
+        original = self.save(self.wav, title="鼓点 Mix", beat_bpms=(120, 120, 180, 180))
+        self.wav.unlink()
+        next(self.store.media.iterdir()).unlink()
+        received = []
+
+        def capture(message):
+            (file,) = message.chain
+            self.assertIsInstance(file, _File)
+            self.assertEqual(file.name, "chart-1.tja")
+            received.append(Path(file.file_).read_bytes())
+
+        with (
+            self.plugin.jobs.slot(self.main.Limits.from_config(self.config)),
+            patch.object(self.store, "restore", side_effect=AssertionError),
+            patch.object(self.main, "extract_chat_audio", side_effect=AssertionError),
+            patch.object(self.plugin.model, "generate", side_effect=AssertionError),
+            patch.object(self.main, "render_mp4", side_effect=AssertionError),
+        ):
+            for query in ("1", "#1", "＃1", "鼓点 mix"):
+                event = _FakeEvent(f"/TJATJA {query}", send_side_effect=capture)
+                self.assertEqual(await self.command(event, "cmd_tjatja"), [])
+                self.assertTrue(event.stopped)
+                self.assertEqual(len(event.sent), 1)
+                self.assertFalse(Path(event.sent[0].chain[0].file_).exists())
+        self.assertEqual(received, [original.encode("utf-8")] * 4)
+        self.assertEqual(self.store.page()["count"], 1)
+
+    async def test_download_by_numeric_title_and_onebot_transport(self):
+        event = _FakeEvent("/tjatja 歌名=180", group_id="")
+        event.get_sender_id = lambda: "678"
+        event.get_platform_name = lambda: "aiocqhttp"
+        expected = self.save(title="180", scope=history.chat_scope(event))
+        for callback in (False, True):
+            with patch.object(
+                self.main, "_callback_api_configured", return_value=callback
+            ):
+                self.assertEqual(await self.command(event, "cmd_tjatja"), [])
+            (file,) = event.sent[-1].chain
+            self.assertEqual(file.name, "chart-1.tja")
+            if callback:
+                self.assertFalse(file.url)
+            else:
+                self.assertTrue(file.url.startswith("base64://"))
+                data = base64.b64decode(file.url.removeprefix("base64://"))
+                self.assertEqual(data, expected.encode("utf-8"))
+
+    async def test_download_denies_other_chats_and_page_and_handles_bad_arguments(self):
+        self.save(title="私密谱")
+        self.save(title="后台谱", source="page", scope="")
+        for group, query in (
+            ("other", "1"),
+            ("other", "私密谱"),
+            ("", "#1"),
+            ("123456", "#2"),
+            ("123456", "后台谱"),
+            ("123456", "歌名="),
+            ("123456", "#../1"),
+            ("123456", "0"),
+        ):
+            event = _FakeEvent(f"/tjatja {query}", group_id=group)
+            event.get_sender_id = lambda: "123456"
+            (error,) = await self.command(event, "cmd_tjatja")
+            self.assertNotIn("私密谱", error)
+            self.assertNotIn("后台谱", error)
+            self.assertFalse(event.sent)
+        (usage,) = await self.command(_FakeEvent("/tjatja"), "cmd_tjatja")
+        self.assertIn("/tjatja 1", usage)
+        self.assertIn("/tjalist", usage)
+
+    async def test_download_disambiguates_titles_and_cleans_up_failed_send(self):
+        self.save(title="Echo")
+        self.save(title="Echo")
+        event = _FakeEvent("/tjatja echo")
+        (choices,) = await self.command(event, "cmd_tjatja")
+        self.assertIn("/tjatja #编号", choices)
+        self.assertIn("#1 Echo", choices)
+        self.assertIn("#2 Echo", choices)
+        self.assertFalse(event.sent)
+        paths = []
+
+        def reject(message):
+            paths.append(Path(message.chain[0].file_))
+            return OSError("no permission")
+
+        failed = _FakeEvent("/tjatja #2", send_side_effect=reject)
+        (error,) = await self.command(failed, "cmd_tjatja")
+        self.assertIn("文件发送失败", error)
+        self.assertEqual(paths[0].name, "chart-2.tja")
+        self.assertFalse(paths[0].parent.exists())
+        self.assertEqual(self.store.page()["count"], 2)
 
     async def test_oldest_audio_only_is_evicted_and_recovered_from_original_message(
         self,

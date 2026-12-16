@@ -268,8 +268,8 @@ class ChartHistory:
             raise ChartConfigError("找不到这份谱面，请用 /tjalist 查看本会话的记录。")
         return row
 
-    def tja(self, key: str) -> str:
-        return self._get(key)["tja"]
+    def tja(self, key: str | int, *, scope: str | None = None) -> str:
+        return self._get(key, scope)["tja"]
 
     def audio(self, key: str):
         with self._lock:

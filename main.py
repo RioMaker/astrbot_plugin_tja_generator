@@ -1078,10 +1078,12 @@ class TjaGenerator(Star):
             elif not data["items"]:
                 text = f"共 {data['pages']} 页，请使用 /tjalist 页码。"
             else:
+                first_id = data["items"][0]["id"]
                 text = (
                     f"本会话谱面 · 第 {data['page']}/{data['pages']} 页\n"
                     + self._record_lines(data["items"])
-                    + f"\n重播用 /tjar #{data['items'][0]['id']} 或 /tjar 曲名。"
+                    + f"\n重播用 /tjar #{first_id} 或 /tjar 曲名。"
+                    + f"\n取谱用 /tjatja {first_id} 或 /tjatja 曲名。"
                 )
                 if data["page"] < data["pages"]:
                     text += f" 下一页 /tjalist {data['page'] + 1}"
@@ -1091,6 +1093,59 @@ class TjaGenerator(Star):
             logger.exception("查询 TJA 生成记录失败")
             text = "暂时无法读取生成记录，请稍后重试。"
         yield event.plain_result(text)
+
+    async def _record_key(self, query: str, scope: str, command: str) -> str | int:
+        if query.startswith(("#", "＃")):
+            return query[1:].strip()
+        if command == "tjatja":
+            if query.isdecimal():
+                return query
+            if query.startswith("歌名="):
+                query = query[3:].strip()
+                if not query:
+                    raise ChartConfigError("请在 歌名= 后填写完整曲名。")
+        matches = await run_worker(self.history.page, scope=scope, name=query)
+        if not matches["count"]:
+            raise ChartConfigError("本会话没有这个曲名。请用 /tjalist 查找编号。")
+        if matches["count"] > 1:
+            raise ChartConfigError(
+                f"有 {matches['count']} 份同名谱面，请用 /{command} #编号 选择。\n"
+                + self._record_lines(matches["items"])
+            )
+        return matches["items"][0]["id"]
+
+    @filter.command("tjatja", alias={"TJATJA"})
+    async def cmd_tjatja(self, event: AstrMessageEvent):
+        """用 /tjatja 编号 或 /tjatja 曲名 下载本会话存档的 TJA 文件。"""
+        event.stop_event()
+        query = extract_command_args(event.message_str, "tjatja")
+        if not query:
+            yield event.plain_result(
+                "请用 /tjatja 1、/tjatja #1 或 /tjatja 曲名 取谱，/tjalist 查看编号。"
+            )
+            return
+        try:
+            scope = chat_scope(event)
+            key = await self._record_key(query, scope, "tjatja")
+            tja = await run_worker(self.history.tja, key, scope=scope)
+            payload = tja.encode("utf-8")
+            with TemporaryDirectory(prefix="tja-export-") as folder:
+                path = Path(folder) / f"chart-{key}.tja"
+                await run_worker(path.write_bytes, payload)
+                # OneBot may run in another container without access to our files.
+                url = ""
+                if (
+                    getattr(event, "get_platform_name", lambda: "")() == "aiocqhttp"
+                    and not _callback_api_configured()
+                ):
+                    url = "base64://" + b64encode(payload).decode("ascii")
+                attachment = Comp.File(name=path.name, file=str(path), url=url)
+                await event.send(MessageChain([attachment]))
+        except ChartConfigError as exc:
+            yield event.plain_result(str(exc))
+        except Exception:  # noqa: BLE001
+            logger.exception("发送存档 TJA 文件失败")
+            yield event.plain_result("TJA 文件发送失败，请检查文件发送权限后重试。")
 
     async def _replay_audio(self, event, replay, folder):
         # A new attachment overrides the soundtrack for this playback only.
@@ -1123,18 +1178,7 @@ class TjaGenerator(Star):
 
     async def _replay_chat(self, event, query: str):
         scope = chat_scope(event)
-        if query.startswith(("#", "＃")):
-            key = query[1:].strip()
-        else:
-            matches = await run_worker(self.history.page, scope=scope, name=query)
-            if not matches["count"]:
-                return "本会话没有这个曲名。请用 /tjalist 查找编号。"
-            if matches["count"] > 1:
-                return (
-                    f"有 {matches['count']} 份同名谱面，请用 /tjar #编号 选择。\n"
-                    + self._record_lines(matches["items"])
-                )
-            key = matches["items"][0]["id"]
+        key = await self._record_key(query, scope, "tjar")
         with TemporaryDirectory(prefix="tja-replay-") as temp:
             folder = Path(temp)
             replay = await run_worker(self.history.restore, key, folder, scope)
@@ -1165,7 +1209,6 @@ class TjaGenerator(Star):
                 )
             path = await run_worker(_save_chat_video, self.data_dir, payload)
             await self._send_video(event, path, payload)
-        return None
 
     @filter.command("tjar", alias={"TJAR"})
     async def cmd_tjar(self, event: AstrMessageEvent):
@@ -1179,14 +1222,12 @@ class TjaGenerator(Star):
             return
         try:
             with self.jobs.slot(Limits.from_config(self.config)):
-                error = await self._replay_chat(event, query)
+                await self._replay_chat(event, query)
         except (ChartConfigError, InferenceBusyError, VideoRenderError) as exc:
-            error = str(exc)
+            yield event.plain_result(str(exc))
         except Exception:  # noqa: BLE001
             logger.exception("重播 TJA 存档失败")
-            error = "重播失败，请检查存档、FFmpeg 和消息发送状态。"
-        if error:
-            yield event.plain_result(error)
+            yield event.plain_result("重播失败，请检查存档、FFmpeg 和消息发送状态。")
 
     async def terminate(self):
         routes = self.context.registered_web_apis
