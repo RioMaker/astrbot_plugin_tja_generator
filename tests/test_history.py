@@ -146,6 +146,7 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("#1 鼓点", listing)
         self.assertIn("配乐已存", listing)
         self.assertIn("/tjatja 1", listing)
+        self.assertIn("-txt", listing)
 
         def verify(replayed, notes, *, for_chat):
             self.assertTrue(for_chat)
@@ -195,18 +196,59 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(received, [original.encode("utf-8")] * 4)
         self.assertEqual(self.store.page()["count"], 1)
 
+    async def test_export_suffix_only_changes_attachment_name(self):
+        original = self.save(title="180 -Mix-txt")
+        received = []
+
+        def capture(message):
+            (file,) = message.chain
+            path = Path(file.file_)
+            self.assertEqual(path.name, file.name)
+            received.append((file.name, path.read_bytes()))
+
+        for query, suffix in (
+            ("#1", "tja"),
+            ("1 -tja", "tja"),
+            ("#1 -txt", "txt"),
+            ("180 -Mix-txt", "tja"),
+            ("180 -Mix-txt  -TXT", "txt"),
+        ):
+            with self.subTest(query=query):
+                event = _FakeEvent(f"/tjatja {query}", send_side_effect=capture)
+                self.assertEqual(await self.command(event, "cmd_tjatja"), [])
+                self.assertEqual(len(event.sent), 1)
+                self.assertEqual(received[-1], (f"chart-1.{suffix}", original.encode()))
+        self.assertEqual(self.store.tja(1), original)
+        self.assertEqual(self.store.page()["count"], 1)
+
+    async def test_export_invalid_options_show_usage_without_sending_a_file(self):
+        self.save()
+        for query in ("-txt", "-tja", "#1 -pdf", "#1 -txt -tja", "#1 -../txt"):
+            with self.subTest(query=query):
+                event = _FakeEvent(f"/tjatja {query}")
+                (usage,) = await self.command(event, "cmd_tjatja")
+                self.assertIn("-tja", usage)
+                self.assertIn("-txt", usage)
+                self.assertFalse(event.sent)
+
     async def test_download_by_numeric_title_and_onebot_transport(self):
         event = _FakeEvent("/tjatja 歌名=180", group_id="")
         event.get_sender_id = lambda: "678"
         event.get_platform_name = lambda: "aiocqhttp"
         expected = self.save(title="180", scope=history.chat_scope(event))
-        for callback in (False, True):
+        for callback, option, suffix in (
+            (False, "", "tja"),
+            (False, " -txt", "txt"),
+            (True, " -tja", "tja"),
+            (True, " -txt", "txt"),
+        ):
+            event.message_str = "/tjatja 歌名=180" + option
             with patch.object(
                 self.main, "_callback_api_configured", return_value=callback
             ):
                 self.assertEqual(await self.command(event, "cmd_tjatja"), [])
             (file,) = event.sent[-1].chain
-            self.assertEqual(file.name, "chart-1.tja")
+            self.assertEqual(file.name, f"chart-1.{suffix}")
             if callback:
                 self.assertFalse(file.url)
             else:
@@ -219,6 +261,7 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         self.save(title="后台谱", source="page", scope="")
         for group, query in (
             ("other", "1"),
+            ("other", "#1 -txt"),
             ("other", "私密谱"),
             ("", "#1"),
             ("123456", "#2"),
@@ -245,6 +288,10 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/tjatja #编号", choices)
         self.assertIn("#1 Echo", choices)
         self.assertIn("#2 Echo", choices)
+        self.assertFalse(event.sent)
+        event = _FakeEvent("/tjatja echo -txt")
+        (choices,) = await self.command(event, "cmd_tjatja")
+        self.assertIn("/tjatja #编号 -txt", choices)
         self.assertFalse(event.sent)
         paths = []
 

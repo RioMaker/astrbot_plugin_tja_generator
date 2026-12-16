@@ -56,6 +56,7 @@ from .chat_audio import (
     extract_command_args,
     has_audio_or_reply,
     parse_tja_command,
+    parse_tja_export,
 )
 from .first8 import GenerationOptions
 from .generation_limits import GenerationLimits, Limits, run_worker
@@ -1083,7 +1084,7 @@ class TjaGenerator(Star):
                     f"本会话谱面 · 第 {data['page']}/{data['pages']} 页\n"
                     + self._record_lines(data["items"])
                     + f"\n重播用 /tjar #{first_id} 或 /tjar 曲名。"
-                    + f"\n取谱用 /tjatja {first_id} 或 /tjatja 曲名。"
+                    + f"\n取谱用 /tjatja {first_id} 或 /tjatja 曲名，末尾加 -txt 可改为 .txt。"
                 )
                 if data["page"] < data["pages"]:
                     text += f" 下一页 /tjalist {data['page'] + 1}"
@@ -1094,7 +1095,9 @@ class TjaGenerator(Star):
             text = "暂时无法读取生成记录，请稍后重试。"
         yield event.plain_result(text)
 
-    async def _record_key(self, query: str, scope: str, command: str) -> str | int:
+    async def _record_key(
+        self, query: str, scope: str, command: str, *, option: str = ""
+    ) -> str | int:
         if query.startswith(("#", "＃")):
             return query[1:].strip()
         if command == "tjatja":
@@ -1109,28 +1112,24 @@ class TjaGenerator(Star):
             raise ChartConfigError("本会话没有这个曲名。请用 /tjalist 查找编号。")
         if matches["count"] > 1:
             raise ChartConfigError(
-                f"有 {matches['count']} 份同名谱面，请用 /{command} #编号 选择。\n"
+                f"有 {matches['count']} 份同名谱面，请用 /{command} #编号{option} 选择。\n"
                 + self._record_lines(matches["items"])
             )
         return matches["items"][0]["id"]
 
     @filter.command("tjatja", alias={"TJATJA"})
     async def cmd_tjatja(self, event: AstrMessageEvent):
-        """用 /tjatja 编号 或 /tjatja 曲名 下载本会话存档的 TJA 文件。"""
+        """用 /tjatja 编号 或 /tjatja 曲名 取谱，末尾可加 -tja（默认）或 -txt。"""
         event.stop_event()
-        query = extract_command_args(event.message_str, "tjatja")
-        if not query:
-            yield event.plain_result(
-                "请用 /tjatja 1、/tjatja #1 或 /tjatja 曲名 取谱，/tjalist 查看编号。"
-            )
-            return
         try:
+            query, extension = parse_tja_export(event.message_str)
             scope = chat_scope(event)
-            key = await self._record_key(query, scope, "tjatja")
+            option = " -txt" if extension == "txt" else ""
+            key = await self._record_key(query, scope, "tjatja", option=option)
             tja = await run_worker(self.history.tja, key, scope=scope)
             payload = tja.encode("utf-8")
             with TemporaryDirectory(prefix="tja-export-") as folder:
-                path = Path(folder) / f"chart-{key}.tja"
+                path = Path(folder) / f"chart-{key}.{extension}"
                 await run_worker(path.write_bytes, payload)
                 # OneBot may run in another container without access to our files.
                 url = ""

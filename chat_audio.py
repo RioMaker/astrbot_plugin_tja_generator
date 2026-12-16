@@ -122,7 +122,7 @@ MODEL_HELP = (
     "  引用音频可自动判拍。须写模型参数，不能限定细分。\n"
     "· /tjalist 查看本会话的历史谱面，/tjar #1 或 /tjar 曲名 重播。\n"
     "  缺少配乐时可重新引用音频发送 /tjar #1。\n"
-    "· /tjatja 1、/tjatja #1 或 /tjatja 曲名 下载原始 TJA 文件。"
+    "· /tjatja 1 或 /tjatja 曲名 取谱，默认 -tja。用 /tjatja #1 -txt 可改为 .txt。"
 )
 
 USAGE_TEXT = (
@@ -195,6 +195,21 @@ def extract_command_args(message_str: str, command: str = "tja") -> str:
     if match:
         return stripped[match.end() :].strip()
     return stripped
+
+
+def parse_tja_export(message_str: str) -> tuple[str, str]:
+    query = extract_command_args(message_str, "tjatja")
+    extension = "tja"
+    flag = re.search(r"(?:^|\s)-(tja|txt)$", query, re.IGNORECASE)
+    if flag:
+        extension = flag[1].lower()
+        query = query[: flag.start()].rstrip()
+    if not query or re.fullmatch(r"[#＃]\s*\d+\s+-\S+", query):
+        raise CommandUsageError(
+            "请用 /tjatja 1、/tjatja #1 或 /tjatja 曲名 取谱，/tjalist 查看编号。\n"
+            "末尾可加 -tja（默认）或 -txt，例如 /tjatja #1 -txt。"
+        )
+    return query, extension
 
 
 def _parse_division_list(inner: str) -> tuple[int, ...]:
