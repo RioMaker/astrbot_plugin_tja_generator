@@ -92,6 +92,40 @@ def summarize(truth, pred):
             "big_repeat": ratio(echo, inner),
         }
 
+    def rhythm_stats(grid):
+        weights = 1 << np.arange(11, -1, -1, dtype=np.int64)
+        beats = ((grid > 0).reshape(len(grid), 32, 12) @ weights).astype(np.int64)
+        pairs = ((beats[:, :-1] << 12) | beats[:, 1:]).ravel()
+        bars = beats.reshape(len(grid), 8, 4)
+        prev_b, curr_b = bars[:, :-1], bars[:, 1:]
+        active_pair = (prev_b > 0) | (curr_b > 0)
+        bar_rep = ratio((active_pair & (prev_b == curr_b)).sum(), active_pair.sum())
+        weak_ticks = np.zeros_like(grid, dtype=bool)
+        weak_ticks[:, 3::6] = True
+        padded = np.pad(grid > 0, ((0, 0), (3, 3)))
+        isolated = ((grid > 0) & weak_ticks & ~padded[:, :-6] & ~padded[:, 6:]).sum()
+        return beats.ravel(), pairs, bar_rep, ratio(isolated, (grid > 0).sum())
+
+    def jsd_from_codes(c1, c2):
+        codes = np.concatenate([c1, c2])
+        _, inv = np.unique(codes, return_inverse=True)
+        n = len(c1)
+        m = inv.max() + 1 if len(inv) else 1
+        p = np.bincount(inv[:n], minlength=m).astype(np.float64)
+        q = np.bincount(inv[n:], minlength=m).astype(np.float64)
+        p /= max(p.sum(), 1.0)
+        q /= max(q.sum(), 1.0)
+        mid = 0.5 * (p + q)
+        mp, mq = p > 0, q > 0
+        div = 0.5 * (
+            np.sum(p[mp] * np.log2(p[mp] / mid[mp]))
+            + np.sum(q[mq] * np.log2(q[mq] / mid[mq]))
+        )
+        return round(float(np.clip(div, 0.0, 1.0)), 7)
+
+    t_beats, t_pairs, t_bar_rep, t_awk = rhythm_stats(truth)
+    p_beats, p_pairs, p_bar_rep, p_awk = rhythm_stats(pred)
+
     return {
         **size_stats(pred),
         **{"target_" + key: value for key, value in size_stats(truth).items()},
@@ -114,6 +148,12 @@ def summarize(truth, pred):
         "switch_rate": change,
         "target_switch": target,
         "tv4": round(float(abs(hist - ref).sum() / 2), 7),
+        "rhythm_jsd": jsd_from_codes(t_beats, p_beats),
+        "rhythm_bi_jsd": jsd_from_codes(t_pairs, p_pairs),
+        "bar_repeat": p_bar_rep,
+        "target_bar_repeat": t_bar_rep,
+        "awkward_16th": p_awk,
+        "target_awkward_16th": t_awk,
     }
 
 

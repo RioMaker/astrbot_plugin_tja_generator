@@ -141,7 +141,7 @@ export function renderComparison(catalog, data) {
   // Assign colors before filtering so a missing score never shifts another version's color.
   available = [...(catalog?.versions ?? [])]
     .sort((a, b) => a.id.localeCompare(b.id, "en", { numeric: true }))
-    .map((version, i) => ({ ...version, series: "series-" + (i % 7) }))
+    .map((version, i) => ({ ...version, series: "series-" + (i % 8) }))
     .filter((v) => data?.versions?.[v.id]);
   const empty = byId("comparison-empty");
   byId("comparison").hidden = available.length < 2;

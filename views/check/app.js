@@ -261,6 +261,10 @@ function renderScores() {
     ["big_rate", "大饼占比"], ["big_near", "大饼紧邻快打"], ["big_repeat", "相邻小节同位大饼"],
     ["note_macro", "四类音符宏 F1 ↑"], ["triple", "三连全对 ↑"],
     ["tv4", "四音分布距离 ↓", (v) => v.toFixed(4)],
+    ["rhythm_jsd", "节奏型分布距离 ↓", (v) => v.toFixed(4)],
+    ["rhythm_bi_jsd", "拍型转移距离 ↓", (v) => v.toFixed(4)],
+    ["bar_repeat", "相邻小节同型率"],
+    ["awkward_16th", "孤立弱16分占比"],
     ["switch_rate", "快速段换色率"], ["common", "重合打数", String], ["triples", "可比三连组数", String],
     ["five_correct", "五连全对 / 可比", (n, s) => n + " / " + s.fives],
     ["seven_correct", "七连全对 / 可比", (n, s) => n + " / " + s.sevens],
@@ -288,7 +292,9 @@ function renderScores() {
     (Number.isFinite(reference?.target_big_rate) ? "人工谱大饼占比 " + percent(reference.target_big_rate) +
       "，紧邻快打 " + percent(reference.target_big_near) + "，相邻小节同位 " + percent(reference.target_big_repeat) +
       "。后两项以片段内除首尾外的大饼为分母，快打指十六分或更快。" : "") +
-    "四音分布距离越小越接近人工谱。红蓝和大小只看重合落点，连段要求每个落点都重合。" +
+    (Number.isFinite(reference?.target_bar_repeat) ? "人工谱相邻小节同型率 " + percent(reference.target_bar_repeat) +
+      "，孤立弱16分占比 " + percent(reference.target_awkward_16th) + "。" : "") +
+    "节奏型与四音分布距离越小越接近人工谱。红蓝和大小只看重合落点，连段要求每个落点都重合。" +
     "三档风格只统计至少有 8 对可调相邻音的片段，按片段平均。原版忽略风格和温度。" +
     "谱面指标使用已知 BPM 和偏移。节拍 F1 单独测自动判拍，横线表示不适用或缺少评分。";
 }
@@ -729,7 +735,10 @@ form.addEventListener("submit", async (event) => {
     if (generated.meter_units) generationDetails.textContent += " · " + generated.meter_units.length + " 小节";
     renderSections(generated);
     if (generated.sections?.length === 0) generationDetails.textContent += generated.model_version === "audio8-r7-d"
-      ? " · R7-D 短段不启用长谱校准" : " · 短段沿用 R4 复合跟拍";
+      ? " · R7-D 短段不启用长谱校准"
+      : generated.model_version === "audio8-r8"
+      ? " · R8 短段不启用长谱校准"
+      : " · 短段沿用 R4 复合跟拍";
     if (generated.big_style) {
       const [lo, hi] = generated.bpm_range.map((v) => Number(v.toFixed(2)));
       const tempo = generated.bpm_changes ? lo + "～" + hi + " BPM · 变速 " + generated.bpm_changes + " 次" : lo + " BPM";

@@ -120,12 +120,14 @@ def recolor(
     first_draws,
     temperature,
     style,
+    color_lm=None,
 ):
     """Return only note types. Original timing and size cannot be changed here."""
     table, targets = palette
     n = len(ticks)
     eligible = np.zeros(n, bool)
     lengths = np.zeros(n, int)
+    burst_lengths = np.zeros(n, int)
     starts = np.zeros(n, bool)
     windows = {}
     for a, b in burst_bounds(ticks):
@@ -136,8 +138,10 @@ def recolor(
         eligible[a:b] = True
         # Assign by onset to keep runs spanning two 8-bar windows in one piece.
         windows.setdefault(ticks[a] // 384, []).append((a, b))
-        if k in (3, 5, 7) and ticks[b - 1] - ticks[a] == 3 * (k - 1):
-            lengths[a:b] = k
+        if ticks[b - 1] - ticks[a] == 3 * (k - 1):
+            burst_lengths[a:b] = k
+            if k in (3, 5, 7):
+                lengths[a:b] = k
 
     size = 2 * (original >= 3).astype(np.int64)
     lanes = len(BIASES)
@@ -153,6 +157,7 @@ def recolor(
     bits = np.zeros((lanes, n), dtype=np.int64)
     history = np.zeros((lanes, 4), dtype=np.int64)
     prefix = [1] * lanes
+    burst_start = 0
     # The ONNX gaps input is int64 even when NumPy defaults to int32 on Windows.
     times = np.r_[np.full(4, -13, dtype=np.int64), ticks]
     if gru is not None:
@@ -162,6 +167,7 @@ def recolor(
     for j, t in enumerate(ticks):
         if starts[j]:
             prefix = [1] * lanes
+            burst_start = j
         count = lanes if eligible[j] else 1
         if gru is not None:
             raw, state = gru.run(
@@ -204,12 +210,33 @@ def recolor(
             if lengths[j] and not starts[j]:
                 weight, blue = table[lengths[j], prefix[i]]
                 prob = prob * (1 - weight) + blue
+            elif color_lm is not None and eligible[j] and not starts[j]:
+                w_scale = color_lm["weight"]
+                if w_scale > 0:
+                    blen = burst_lengths[j]
+                    prefixes = color_lm.get("prefixes", {})
+                    if blen in prefixes and prefix[i] < len(prefixes[blen]):
+                        c0, c1 = prefixes[blen][prefix[i]]
+                    else:
+                        order = min(4, j - burst_start)
+                        ctx = 0
+                        for prev_b in bits[i, j - order : j]:
+                            ctx = (ctx << 1) | int(prev_b)
+                        c0, c1 = color_lm["orders"][order][ctx]
+                    tot = float(c0 + c1)
+                    if tot > 0:
+                        w = w_scale * tot / (tot + 20.0)
+                        blue = w_scale * float(c1) / (tot + 20.0)
+                        prob = prob * (1 - w) + blue
             if i and not starts[j]:
                 ratio = math.exp((1 - 2 * bits[i, j - 1]) * BIASES[i])
                 prob = prob * ratio / (1 - prob + prob * ratio)
             value = int(draws[i, j] < prob)
             bits[i, j] = value
-            if lengths[j]:
+            if lengths[j] or (
+                color_lm is not None
+                and burst_lengths[j] in color_lm.get("prefixes", ())
+            ):
                 prefix[i] = 2 * prefix[i] + value
         if count == 1:
             bits[1:, j] = bits[0, j]

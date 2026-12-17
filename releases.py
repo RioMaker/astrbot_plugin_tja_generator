@@ -31,6 +31,8 @@ class AudioRelease:
     policy_run: str = ""
     policy: str = ""
     frontend: str = ""
+    rhythm_run: str = ""
+    rhythm: str = ""
 
     def load(self, root: Path):
         directory = root / self.directory
@@ -74,6 +76,7 @@ class AudioRelease:
                 "gru": self.gru,
                 **({"sections": self.sections} if self.sections else {}),
                 **({"policy": self.policy} if self.policy else {}),
+                **({"rhythm": self.rhythm} if self.rhythm else {}),
                 **(
                     {
                         "frontend": self.frontend,
@@ -162,6 +165,16 @@ R7D = replace(
     color="65be7cb44eed485b2f6383f49b6826fc8252e6c7a533af3d1ec6f32526f685ec",
     frontend=FINGERPRINT,
 )
+RHYTHM_LM = replace(
+    CALIBRATED,
+    id="audio8-r8",
+    name="R8 · 节奏文法",
+    date="2026-12-17",
+    description="试用版。用密度比校准、PMI 拍型转移和前向后向采样联合决定击打节奏型，结合 GRU 与连段 4-gram 配色，保留 R4～R6 跟拍、大饼与定数校准。",
+    gru=EXPERIMENTAL.gru,
+    rhythm_run="20261217-audio8-r8",
+    rhythm="d091b5a5489da80bcc6ea0dd3d7e28a4137476a1f67638258044e574e2b1b6be",
+)
 # The historical offline scorer uses only a mono spectrogram cache.
 MEL_RELEASES = {
     r.id: r
@@ -172,6 +185,7 @@ MEL_RELEASES = {
         ADAPTIVE_GRU,
         SECTIONAL,
         CALIBRATED,
+        RHYTHM_LM,
         LEGACY,
     )
 }

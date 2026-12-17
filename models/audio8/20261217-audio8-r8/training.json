@@ -1,0 +1,24 @@
+{
+  "source": "20261212-152124-audio8",
+  "source_sha256": "0b6c39c94c53fbb14214fa336549546df581d0294425545591c5c54abe288094",
+  "split": "train",
+  "windows": 5429,
+  "beats": 173728,
+  "hits": 342904,
+  "vocab_size": 104,
+  "top_k": 64,
+  "manifests": {
+    "dataset": "dd8334a30bc3417d12e216f2e71917bf2b63663daf8da3814fcc0907abed68d2",
+    "labels": "74be8975e1fe0a0b04ade6a77bc738d66a80057f9c01159908ee1b49a3a30fbd",
+    "audio": "9d221187796a4d427f649b5c69fdfe30a288c27aa49140510677d6e2fd9a64d3"
+  },
+  "params": {
+    "calib_weight": 0.45,
+    "pmi_weight": 0.3,
+    "rhythm_temp": 0.2,
+    "phrase_echo_weight": 0.3,
+    "color_lm_weight": 0.25,
+    "use_gru": 1.0
+  },
+  "rhythm_lm": "d091b5a5489da80bcc6ea0dd3d7e28a4137476a1f67638258044e574e2b1b6be"
+}

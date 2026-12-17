@@ -221,6 +221,7 @@ dialog p { font-size: .9rem; color: var(--muted); margin: .8rem 0; }
 .series-4 { --series: light-dark(#8e54cb, #bb94f8); }
 .series-5 { --series: light-dark(#bc416e, #f98db4); }
 .series-6 { --series: light-dark(#34752e, #a6d87c); }
+.series-7 { --series: light-dark(#b07d14, #eab543); }
 .baseline { --stripes: repeating-linear-gradient(-52deg, transparent 0 4px, #ffffff59 4px 5.5px); }
 #compare-versions label {
   display: inline-flex; align-items: center; gap: .42rem; cursor: pointer;

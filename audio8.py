@@ -11,7 +11,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from . import calibration, peak, r7_pack, sections
+from . import calibration, peak, r7_pack, rhythm_lm, sections
 from .accents import resize_notes
 from .audio_analysis import ANALYSIS_SAMPLE_RATE, AudioAnalysisError, decode_mono_pcm
 from .chart import BEATS_PER_MEASURE, ChartRequest, audio_difficulty_constant
@@ -187,6 +187,12 @@ class AudioEightModel:
             ASSETS / self.release.policy_run / "policy.json", self.release.policy
         )
 
+    @cached_property
+    def _rhythm(self):
+        return rhythm_lm.load(
+            ASSETS / self.release.rhythm_run / "rhythm_lm.json", self.release.rhythm
+        )
+
     def check_optional_files(self):
         """Detect a damaged optional bundle on startup without instantiating ONNX."""
         if self.release.frontend:
@@ -206,6 +212,7 @@ class AudioEightModel:
             (self.release.extras, "color_gru.onnx", self.release.gru),
             (self.release.section_run, "sections.onnx", self.release.sections),
             (self.release.policy_run, "policy.json", self.release.policy),
+            (self.release.rhythm_run, "rhythm_lm.json", self.release.rhythm),
         ):
             if digest:
                 data = (ASSETS / folder / name).read_bytes()
@@ -250,6 +257,14 @@ class AudioEightModel:
             sections.predict(self._planner, np.zeros((17, 67), np.float32))
         if self.release.policy:
             calibration.choose(self._policy, np.zeros(10))
+        if self.release.rhythm:
+            rhythm_lm.decode_window(
+                np.full(48, 0.25, dtype=np.float32),
+                np.ones(48, dtype=bool),
+                self._rhythm,
+                constant=8.0,
+                seed=17,
+            )
         if self.release.palette:
             table, gru = self._colors
             recolor(
@@ -376,7 +391,7 @@ class AudioEightModel:
                 contexts = np.zeros((1, n, 24), np.float32)
             yield Window(base, frames, scores, contexts)
 
-    def _plan_hits(self, windows, chart, cond, grids, options, action):
+    def _plan_hits(self, windows, chart, cond, grids, options, action, seed=17):
         song = sections.describe(windows, chart, cond)
         eligible = song.valid & _grid_mask(song.scores.ravel(), grids, options).reshape(
             song.valid.shape
@@ -384,14 +399,25 @@ class AudioEightModel:
         scores, budgets, cuts, gogo = sections.arrange(
             self._planner, song, chart, eligible
         )
-        selected = np.zeros_like(eligible)
-        for i, budget in enumerate(budgets):
-            if i and selected[i - 1, -1]:
-                eligible[i, 0] = False
-            selected[i, _select_hits(scores[i], eligible[i], budget)] = True
+        target = audio_difficulty_constant(options.source_constant, chart.level)
+        if self.release.rhythm:
+            selected = rhythm_lm.decode_window(
+                scores.ravel(),
+                eligible.ravel(),
+                self._rhythm,
+                constant=target,
+                seed=seed,
+                bar_budgets=budgets,
+                repeat_bars=song.repeat,
+            ).reshape(song.scores.shape)
+        else:
+            selected = np.zeros_like(eligible)
+            for i, budget in enumerate(budgets):
+                if i and selected[i - 1, -1]:
+                    eligible[i, 0] = False
+                selected[i, _select_hits(scores[i], eligible[i], budget)] = True
         plan = None
         if self.release.policy:
-            target = audio_difficulty_constant(options.source_constant, chart.level)
             state = calibration.describe(
                 chart,
                 target,
@@ -411,9 +437,21 @@ class AudioEightModel:
                     "base_hits": int(selected.sum()),
                     "ideal_hits": state.ideal_hits,
                 }
-                selected = calibration.adjust(
-                    state, action, selected, eligible, scores, _select_hits
-                )
+                if self.release.rhythm and action != 0:
+                    new_budgets = calibration.target_bar_counts(state, action, selected)
+                    selected = rhythm_lm.decode_window(
+                        scores.ravel(),
+                        eligible.ravel(),
+                        self._rhythm,
+                        constant=target,
+                        seed=seed,
+                        bar_budgets=new_budgets,
+                        repeat_bars=song.repeat,
+                    ).reshape(song.scores.shape)
+                elif not self.release.rhythm:
+                    selected = calibration.adjust(
+                        state, action, selected, eligible, scores, _select_hits
+                    )
                 selected = calibration.add_bursts(
                     state, chart, options, grids, selected, song, self._policy["bursts"]
                 )
@@ -465,8 +503,9 @@ class AudioEightModel:
         selected = None
         if self.release.sections and chart.measures > BARS:
             selected, cuts, plan = self._plan_hits(
-                windows, chart, cond, grids, options, action
+                windows, chart, cond, grids, options, action, seed
             )
+        target_const = audio_difficulty_constant(options.source_constant, chart.level)
         for base, frames, probabilities, contexts in windows:
             n = len(probabilities)
             eligible = frames[0, :n, CENTER_VALID] > 0
@@ -480,7 +519,18 @@ class AudioEightModel:
                 eligible &= _grid_mask(
                     probabilities * eligible, grids[bar : bar + BARS], options
                 )
-                hits = _select_hits(probabilities, eligible)
+                if self.release.rhythm:
+                    hits = np.flatnonzero(
+                        rhythm_lm.decode_window(
+                            probabilities,
+                            eligible,
+                            self._rhythm,
+                            constant=target_const,
+                            seed=seed + base,
+                        )
+                    ).tolist()
+                else:
+                    hits = _select_hits(probabilities, eligible)
             else:
                 hits = np.flatnonzero(selected[base : base + n]).tolist()
             if self.release.adaptive and hits:
@@ -532,6 +582,7 @@ class AudioEightModel:
                 first_draws=np.asarray(random_draws),
                 temperature=options.temperature,
                 style=options.style,
+                color_lm=self._rhythm["color_lm"] if self.release.rhythm else None,
             )
             if self.release.adaptive:
                 original = colored >= 3

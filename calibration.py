@@ -100,14 +100,14 @@ def describe(chart, target, base, anchors, cuts, gogo, repeat):
     )
 
 
-def adjust(state, action, base, eligible, scores, select):
-    """Keep rests, use the same audio-ranked grid, limit long uninterrupted streams."""
+def target_bar_counts(state, action, base):
+    """Compute per-bar target hit counts for R6/R8 without touching empty bars."""
+    counts = base.sum(axis=1)
     if action == 0 or state is None:
-        return base
+        return counts
     burst, verse = ACTIONS[action]
     weight = state.activity * state.seconds
     delta = (verse + (burst - verse) * state.emphasis) * weight
-    counts = base.sum(axis=1)
     # Total stamina depends on active duration. Balance lower-pressure bars
     # first, so a longer intro cannot dilute or inflate the hardest phrase.
     flexible = weight * (1 - state.emphasis)
@@ -117,6 +117,15 @@ def adjust(state, action, base, eligible, scores, select):
     delta = np.clip(delta, -np.minimum(cap, 3), np.minimum(cap, 5))
     steps = np.rint(np.cumsum(delta)).astype(int)
     change = np.diff(steps, prepend=0)
+    return np.where(counts > 0, np.maximum(1, counts + change), 0)
+
+
+def adjust(state, action, base, eligible, scores, select):
+    """Keep rests, use the same audio-ranked grid, limit long uninterrupted streams."""
+    if action == 0 or state is None:
+        return base
+    counts = base.sum(axis=1)
+    change = target_bar_counts(state, action, base) - counts
     result = base.copy()
     for i in np.flatnonzero(change < 0):
         keep = max(1, counts[i] + change[i])
