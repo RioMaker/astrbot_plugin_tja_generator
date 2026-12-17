@@ -45,8 +45,6 @@ from .chart import (
     migrate_generation_settings,
 )
 from .chat_audio import (
-    MODEL_HELP,
-    SONG_HELP,
     USAGE_TEXT,
     ChatAudio,
     ChatAudioError,
@@ -455,10 +453,12 @@ class TjaGenerator(Star):
         )
         fit = parameters.get("fit_audio", False)
         if type(fit) is not bool or (fit and not extended):
-            raise ChartConfigError("按音频长度取拍数仅用于 R5、R6 和 R7-D 音频配谱。")
+            raise ChartConfigError(
+                "按音频长度取拍数仅用于 Audio8 R5～R8 或里魔宵月音频配谱。"
+            )
         if extended and not fit and chart.beats > MAX_AUDIO_BEATS:
             raise ChartConfigError(
-                f"R5、R6 和 R7-D 音频配谱最多支持 {MAX_AUDIO_BEATS} 拍。"
+                f"按音频配谱时，手动填写的拍数不能超过 {MAX_AUDIO_BEATS} 拍。"
             )
         return GenerationOptions.from_config(
             config,
@@ -798,7 +798,7 @@ class TjaGenerator(Star):
         if spec.big_style is not None:
             if not release.adaptive:
                 raise ChartConfigError(
-                    "大饼风格仅适用于 Audio8 R4～R7-D。请先切换版本或去掉大饼参数。"
+                    "大饼风格仅适用于 Audio8 R4～R8。请去掉大饼参数或联系管理员切换版本。"
                 )
             model_cfg["audio_big"] = spec.big_style
         raw_default_bpm = chart_cfg.get("bpm", 160.0)
@@ -935,7 +935,7 @@ class TjaGenerator(Star):
                 MessageChain(
                     [
                         Comp.Image.fromBytes(data),
-                        Comp.Plain(f"\n{SONG_HELP}\n{MODEL_HELP}"),
+                        Comp.Plain(f"\n{USAGE_TEXT}"),
                     ]
                 )
             )
@@ -1053,7 +1053,7 @@ class TjaGenerator(Star):
 
     @filter.command("tja", alias={"TJA"})
     async def cmd_tja(self, event: AstrMessageEvent):
-        """引用含 TJA 和配乐的谱包发 /tja 渲染原谱。也可按歌名、引用音频或 BPM 制谱。"""
+        """按歌名、引用音频或 BPM 制谱，也可引用谱包播放原谱。发 /tja help 查看用法。"""
         event.stop_event()
         raw_args = extract_command_args(getattr(event, "message_str", "") or "")
         if raw_args.casefold() in {"help", "帮助"} or (

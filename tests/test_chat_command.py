@@ -419,6 +419,28 @@ class CommandParserTests(unittest.TestCase):
                 self.assertNotRegex(str(caught.exception), r"C1|S1")
         self.assertNotRegex(chat_audio.USAGE_TEXT, r"C1|S1")
 
+    def test_help_covers_generation_import_and_history(self):
+        for example in (
+            "/tja 夏祭り 片段",
+            "/tja 歌名=180",
+            "/tja 9.5 里",
+            "/tja 180 9.5 鬼",
+            "/tja 10 滚奏",
+            "/tja 10 超车",
+            "模型=超车",
+            "模型=滚奏",
+            "/tja 10 模型=里魔宵月",
+            "/tja #2 里",
+            "不存档",
+            "/tjalist 2",
+            "/tjatja #1 -txt",
+            "/tjar #1",
+            "R2～R8",
+            "R4～R8",
+        ):
+            with self.subTest(example=example):
+                self.assertIn(example, chat_audio.USAGE_TEXT)
+
     def test_style_and_temperature_are_audio_only(self):
         for token, style in (
             ("偏体力", "stamina"),
@@ -929,19 +951,17 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         self.assertTrue(event.stopped)
         self.assertEqual(len(event.sent), 1)
         self.assertEqual(len(event.sent[0].chain), 2)
-        help_text = event.sent[0].chain[1].text
-        self.assertIn("/tja 10 滚奏", help_text)
-        self.assertIn("/tja 10 超车", help_text)
-        self.assertIn("模型=超车", help_text)
-        self.assertIn("模型=滚奏", help_text)
+        help_text = event.sent[0].chain[1].text.strip()
+        self.assertEqual(help_text, chat_audio.USAGE_TEXT)
         self.assertNotRegex(help_text, r"(?i)C1|S1|雨燕|swift32")
         image = event.sent[0].chain[0]
         self.assertIsInstance(image, Image)
         self.assertEqual(image.data, expected)
 
-    def test_cmd_tja_help_sends_image_and_specialist_hint_and_skips_audio(self):
+    def test_cmd_tja_help_sends_image_and_usage_and_skips_audio(self):
         for event in (
             _FakeEvent("/tja help"),
+            _FakeEvent("/tja 帮助", chain=[_Reply(chain=[_File(name="song.zip")])]),
             _FakeEvent(
                 "/TJA   HELP  ",
                 group_id="",
@@ -1061,7 +1081,7 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         )
 
     def test_cmd_tja_help_falls_back_to_text_if_image_send_fails(self):
-        for command in ("/tja", "/tja help"):
+        for command in ("/tja", "/tja help", "/tja 帮助"):
             with self.subTest(command=command):
                 event = _FakeEvent(
                     command,
