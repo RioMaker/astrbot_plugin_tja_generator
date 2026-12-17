@@ -35,6 +35,8 @@ TAIL = 0.5
 MAX_VIDEO_BYTES = 32 * 1024 * 1024
 MAX_HIT_SOUND_SECONDS = 2.0
 CUSTOM_HIT_PEAK = 0.92
+REFERENCE_TARGET_RMS = 0.14
+MAX_REFERENCE_GAIN = 32.0
 AUDIO_FORMATS = {
     "ogg": "ogg",
     "wav": "wav",
@@ -631,12 +633,36 @@ def _write_hit_track(
     return restore_gain
 
 
+def reference_audio_gain(pcm, sample_rate: int) -> float:
+    """Measure the chat recording once, without changing the model's mono PCM."""
+    import numpy as np
+
+    # Use active 100 ms windows so pauses don't inflate the gain and a single
+    # transient doesn't set the level for the entire recording.
+    window = max(1, sample_rate // 10)
+    starts = np.arange(0, len(pcm), window)
+    power = np.add.reduceat(pcm * pcm, starts)
+    rms = np.sqrt(power / np.minimum(window, len(pcm) - starts))
+    active = rms[rms >= 0.001]  # Ignore windows below -60 dBFS.
+    if not active.size:
+        return 1.0
+    level = float(np.percentile(active, 90))
+    return min(MAX_REFERENCE_GAIN, max(1.0, REFERENCE_TARGET_RMS / level))
+
+
 def _audio_mix_filter(
     chart: ChartRequest, audio_start: float, hit_restore_gain: float
 ) -> str:
     if chart.song_duration is None:
         delay = round(max(0, audio_start) * 1000)
         music = f"adelay={delay}:all=1"
+        if chart.reference_gain > 1:
+            # Limit only the boosted recording. Its 0.58 mix weight leaves
+            # room for the 0.4 drum peak, even on coincident transients.
+            music = (
+                f"volume={chart.reference_gain:.6f},"
+                f"alimiter=limit=0.9:level=0:latency=1,{music}"
+            )
         hit_gain = 1
         limiter = ""
     else:

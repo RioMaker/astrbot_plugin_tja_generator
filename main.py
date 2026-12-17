@@ -68,7 +68,7 @@ from .sections import bar_pressures
 from .song_source import SongAudio, fetch_song
 from .specialists import Mayoi, specialist_for
 from .tja_import import load_chart
-from .video import VideoRenderError, render_mp4
+from .video import VideoRenderError, reference_audio_gain, render_mp4
 
 PLUGIN_NAME = "astrbot_plugin_tja_generator"
 HELP_IMAGE = Path(__file__).resolve().parent / "assets" / "tja-help.png"
@@ -856,6 +856,9 @@ class TjaGenerator(Star):
             mode="audio",
             audio_name=chat_audio.name,
             audio_path=chat_audio.path,
+            reference_gain=(
+                1.0 if song else reference_audio_gain(pcm, ANALYSIS_SAMPLE_RATE)
+            ),
             show_title=show_title or song is not None,
             song_start=song.start if song else 0,
             difficulty_constant=effective_const,

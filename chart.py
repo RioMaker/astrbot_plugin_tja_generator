@@ -289,6 +289,7 @@ class ChartRequest:
     # Written measure lengths in sixteenth notes. Tempo data stays on the
     # original audio clock even when a barline falls between two beats.
     meter_units: tuple[int, ...] = ()
+    reference_gain: float = 1.0
 
     @property
     def measures(self) -> int:

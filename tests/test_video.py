@@ -255,6 +255,63 @@ class PreviewTests(unittest.TestCase):
         )
         return np.frombuffer(decoded.stdout, dtype="<f4").reshape(-1, 2)
 
+    def test_reference_gain_ignores_silence_and_keeps_normal_recordings(self):
+        import numpy as np
+
+        rate = 16000
+        tone = np.sin(2 * np.pi * 440 * np.arange(rate) / rate)
+        for samples in (tone * 0.5, tone * 0.0001, np.zeros(rate)):
+            self.assertEqual(video.reference_audio_gain(samples, rate), 1.0)
+        quiet = tone * 0.02
+        padded = np.pad(quiet, (rate * 6, rate))
+        padded[0] = 0.9  # A single click must not set the level of the recording.
+        gain = video.reference_audio_gain(quiet, rate)
+        self.assertGreater(gain, 6)
+        self.assertAlmostEqual(video.reference_audio_gain(padded, rate), gain)
+        self.assertLessEqual(video.reference_audio_gain(tone * 0.002, rate), 32)
+
+    @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")
+    def test_quiet_reference_lifts_only_music_and_keeps_hit_timing(self):
+        import numpy as np
+
+        rate = video.SAMPLE_RATE
+        # Music on one side lets us isolate the centered drums after AAC encoding.
+        tone = np.sin(2 * np.pi * 440 * np.arange(2 * rate) / rate)
+        samples = np.zeros((2 * rate, 2), dtype="<i2")
+        samples[:, 0] = np.rint(320 * tone)
+        samples[rate // 2 : rate // 2 + 200, 0] = 30000
+        with tempfile.TemporaryDirectory() as directory:
+            audio = Path(directory) / "quiet.wav"
+            with wave.open(str(audio), "wb") as sample:
+                sample.setparams((2, 2, rate, 0, "NONE", "not compressed"))
+                sample.writeframes(samples.tobytes())
+            mono = samples.mean(axis=1) / 32768
+            chart = replace(
+                self.chart,
+                beats=8,
+                audio_path=audio,
+                audio_name=audio.name,
+                offset=-0.25,
+                reference_gain=video.reference_audio_gain(mono, rate),
+            )
+            clip = video.render_mp4(chart, ["1020", "12121212"], for_chat=True)
+        pcm = self._decode_stereo(clip)
+        music = pcm[:, 0] - pcm[:, 1]
+        onset = np.flatnonzero(np.abs(music) > 0.04)[0]
+        self.assertAlmostEqual(onset / rate, 1.25, delta=0.01)
+        self.assertLess(np.abs(pcm).max(), 1.0)
+        during_roll = music[round(2.55 * rate) : round(3.2 * rate)]
+        self.assertGreater(np.sqrt(np.mean(during_roll**2)), 0.06)
+        for seconds, name in ((1.5, "don"), (2.0, "ka")):
+            sound = video._load_hit_sample(
+                video.HIT_SOUNDS / f"{name}.wav", is_custom=False, label=name
+            )
+            start = round(seconds * rate)
+            hit = pcm[start : start + len(sound), 1]
+            self.assertAlmostEqual(
+                np.dot(hit, sound) / np.dot(sound, sound), 0.28, delta=0.035
+            )
+
     @unittest.skipUnless(which("ffmpeg"), "FFmpeg is required for MP4 encoding")
     def test_reference_audio_uses_offset_and_drums_continue_after_it_ends(self):
         rate = 8000

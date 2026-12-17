@@ -1045,6 +1045,21 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         self.assertEqual(chart.mode, "audio")
         self.assertAlmostEqual(chart.bpm, 180, delta=3)
 
+    def test_quiet_quoted_audio_requests_gain_without_changing_model_input(self):
+        rate = 16000
+        wav = self.data_dir / "quiet.wav"
+        tone = 320 * np.sin(2 * np.pi * 440 * np.arange(2 * rate) / rate)
+        with wave.open(str(wav), "wb") as sample:
+            sample.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+            sample.writeframes(np.rint(tone).astype("<i2").tobytes())
+        audio = chat_audio.ChatAudio(wav, wav.name, "quiet", "record")
+        spec = chat_audio.parse_tja_command("180 8.5", has_audio=True)
+        chart, options = self.plugin._build_chat_request(spec, audio)
+        self.assertGreater(chart.reference_gain, 12)
+        self.assertAlmostEqual(
+            np.abs(options.audio_pcm).max(), 320 / 32768, delta=0.001
+        )
+
     def test_cmd_tja_help_falls_back_to_text_if_image_send_fails(self):
         for command in ("/tja", "/tja help"):
             with self.subTest(command=command):
