@@ -336,6 +336,7 @@ class GenerationOptions:
     require_audio_controls: bool = False
     big_style: str = "natural"
     specialist: str | None = None
+    audio_version: str | None = None
 
     @classmethod
     def from_config(

@@ -184,6 +184,13 @@
               <small id="specialist-hint"></small>
             </div>
             <div id="audio-fields" class="fields" hidden>
+              <div class="field" id="audio-version-field">
+                <label class="field-name" for="audio-version-override">Audio8 版本（本次测试）</label>
+                <select id="audio-version-override">
+                  <option value="">跟随当前默认版本</option>
+                </select>
+                <small>可单次指定 R9 测试版或任意历史版本（R1～R8）对比生成，不改变默认版本。</small>
+              </div>
               <p id="audio-version" class="hint"></p>
               <label id="fit-option" hidden><input type="checkbox" id="fit-audio" checked> 按音频长度取拍数（本次，最多 180 秒）</label>
             </div>

@@ -20,6 +20,7 @@ R4_GRU = "audio8-r4-gru"
 R5 = "audio8-r5"
 R6 = "audio8-r6"
 R8 = "audio8-r8"
+R9 = "audio8-r9"
 
 
 class RegistryTests(unittest.TestCase):
@@ -42,7 +43,7 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(result, self.generator.catalog())
         self.assertEqual(
             set(result["benchmark"]["versions"]),
-            {R1, R2, R3, R4, R4_GRU, R5, R6, R8},
+            {R1, R2, R3, R4, R4_GRU, R5, R6, R8, R9},
         )
         self.assertEqual(result["benchmark"]["temperature"], 0.75)
         self.assertEqual(result["test_benchmark"]["split"], "test")
@@ -58,6 +59,10 @@ class RegistryTests(unittest.TestCase):
             )
             self.assertLess(scores[R8]["rhythm_jsd"], scores[R4]["rhythm_jsd"])
             self.assertLess(scores[R8]["rhythm_bi_jsd"], scores[R4]["rhythm_bi_jsd"])
+            self.assertLess(scores[R9]["rhythm_jsd"], scores[R4]["rhythm_jsd"])
+            self.assertLess(scores[R9]["rhythm_bi_jsd"], scores[R4]["rhythm_bi_jsd"])
+            self.assertGreater(scores[R9]["triple"], scores[R4]["triple"])
+            self.assertGreater(scores[R9]["color"], scores[R4]["color"])
             self.assertEqual(
                 {scores[v]["size"] for v in (R2, R3)}, {scores[R1]["size"]}
             )
@@ -71,6 +76,12 @@ class RegistryTests(unittest.TestCase):
                 self.assertLess(s["stamina"], s["balanced"])
                 self.assertLess(s["balanced"], s["complex"])
                 self.assertLessEqual(s["ordered"], s["style_windows"])
+
+    def test_test_only_r9_cannot_be_pinned_via_switch(self):
+        with self.assertRaises(chart_module.ChartConfigError):
+            self.generator.switch(R9, R2)
+        self.assertEqual(self.generator.catalog()["active"], R2)
+        self.assertFalse(self.state.exists())
 
     def test_missing_optional_graph_on_restart_keeps_saved_pin(self):
         self.generator.switch(R3, R2)
@@ -140,7 +151,7 @@ class RegistryTests(unittest.TestCase):
             releases.SCORES.write_text(json.dumps(payload), "utf-8")
             self.assertEqual(
                 set(releases.score_report()["versions"]),
-                {R1, R2, R4, R4_GRU, R5, R6, R8},
+                {R1, R2, R4, R4_GRU, R5, R6, R8, R9},
             )
             releases.SCORES.write_text("broken", "utf-8")
             self.assertEqual(self.generator.switch(R1, R2)["active"], R1)

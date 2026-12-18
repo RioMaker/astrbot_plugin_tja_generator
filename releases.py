@@ -33,6 +33,8 @@ class AudioRelease:
     frontend: str = ""
     rhythm_run: str = ""
     rhythm: str = ""
+    joint: str = ""
+    test_only: bool = False
 
     def load(self, root: Path):
         directory = root / self.directory
@@ -59,34 +61,39 @@ class AudioRelease:
         return stats, gru
 
     def describe(self):
+        hashes = {
+            "placement": self.placement,
+            "color": self.color,
+            "palette": self.palette,
+            "gru": self.gru,
+            **({"sections": self.sections} if self.sections else {}),
+            **({"policy": self.policy} if self.policy else {}),
+            **({"rhythm": self.rhythm} if self.rhythm else {}),
+            **(
+                {
+                    "frontend": self.frontend,
+                    "memory_placement": LEGACY.placement,
+                    "memory_color": LEGACY.color,
+                }
+                if self.frontend
+                else {}
+            ),
+        }
+        if self.joint:
+            hashes["joint"] = self.joint
         return {
             "id": self.id,
             "name": self.name,
             "date": self.date,
             "description": self.description,
             "run": self.run,
-            "style_controls": bool(self.palette),
+            "style_controls": bool(self.palette or self.joint),
             "adaptive": self.adaptive,
             "section_run": self.section_run,
             "policy_run": self.policy_run,
-            "hashes": {
-                "placement": self.placement,
-                "color": self.color,
-                "palette": self.palette,
-                "gru": self.gru,
-                **({"sections": self.sections} if self.sections else {}),
-                **({"policy": self.policy} if self.policy else {}),
-                **({"rhythm": self.rhythm} if self.rhythm else {}),
-                **(
-                    {
-                        "frontend": self.frontend,
-                        "memory_placement": LEGACY.placement,
-                        "memory_color": LEGACY.color,
-                    }
-                    if self.frontend
-                    else {}
-                ),
-            },
+            **({"test_only": True} if self.test_only else {}),
+            **({"joint": True} if self.joint else {}),
+            "hashes": hashes,
         }
 
 
@@ -175,6 +182,19 @@ RHYTHM_LM = replace(
     rhythm_run="20261217-audio8-r8",
     rhythm="d091b5a5489da80bcc6ea0dd3d7e28a4137476a1f67638258044e574e2b1b6be",
 )
+JOINT_MASKED = AudioRelease(
+    id="audio8-r9",
+    name="R9 · 联合遮罩（测试）",
+    date="2026-12-18",
+    description="测试版。端到端 Conformer 遮罩联合模型（Audio8-M），同步生成落点、红蓝配色与大音符。仅支持通过参数指定（如 模型=R9 或生成页单次选择）用于对比测试。",
+    run="20261217-192908-audio8m-small-mel",
+    placement="",
+    color="",
+    directory="20261217-192908-audio8m-small-mel",
+    adaptive=True,
+    joint="ebcafce30cbac5784ac37a86b0a7a24aeb00e0c7ad8139e954ea9d0243819714",
+    test_only=True,
+)
 # The historical offline scorer uses only a mono spectrogram cache.
 MEL_RELEASES = {
     r.id: r
@@ -186,10 +206,50 @@ MEL_RELEASES = {
         SECTIONAL,
         CALIBRATED,
         RHYTHM_LM,
+        JOINT_MASKED,
         LEGACY,
     )
 }
 RELEASES = {**MEL_RELEASES, R7D.id: R7D}
+AUDIO_RELEASE_ALIASES = {
+    "r1": LEGACY,
+    "audio8-r1": LEGACY,
+    "r2": STABLE,
+    "audio8-r2": STABLE,
+    "r3": EXPERIMENTAL,
+    "audio8-r3": EXPERIMENTAL,
+    "r4": ADAPTIVE,
+    "audio8-r4": ADAPTIVE,
+    "r4-gru": ADAPTIVE_GRU,
+    "r4gru": ADAPTIVE_GRU,
+    "audio8-r4-gru": ADAPTIVE_GRU,
+    "r5": SECTIONAL,
+    "audio8-r5": SECTIONAL,
+    "r6": CALIBRATED,
+    "audio8-r6": CALIBRATED,
+    "r7": R7D,
+    "r7-d": R7D,
+    "r7d": R7D,
+    "audio8-r7-d": R7D,
+    "r8": RHYTHM_LM,
+    "audio8-r8": RHYTHM_LM,
+    "r9": JOINT_MASKED,
+    "audio8-r9": JOINT_MASKED,
+    "audio8m": JOINT_MASKED,
+}
+
+
+def resolve_audio_release(value: object) -> AudioRelease | None:
+    if not isinstance(value, str):
+        return None
+    key = value.strip().lower()
+    return AUDIO_RELEASE_ALIASES.get(key)
+
+
+def is_audio_release_token(token: str) -> bool:
+    return resolve_audio_release(token) is not None
+
+
 SCORES = MODEL_DIR / "audio8" / "scores.json"
 TEST_SCORES = MODEL_DIR / "audio8" / "scores-test.json"
 TIMING_SCORES = MODEL_DIR / "audio8" / "timing.json"

@@ -33,6 +33,7 @@ const historyTab = byId("open-history");
 const records = initHistory({ bridge, downloadTja, videoBlobUrl, node });
 const confirmPanel = byId("confirm-switch");
 const specialist = byId("specialist");
+const audioVersionOverride = byId("audio-version-override");
 const styleNames = { stamina: "偏体力", balanced: "均衡", complex: "偏复合" };
 const bigNames = { off: "关闭", restrained: "克制", natural: "自然", bold: "强调" };
 let catalog = null;
@@ -41,6 +42,15 @@ let updatingModels = false;
 
 function activeVersion() {
   return catalog?.versions.find((item) => item.id === catalog.active);
+}
+
+function selectedAudioVersion() {
+  const override = audioVersionOverride?.value;
+  if (override) {
+    const found = catalog?.versions.find((item) => item.id === override);
+    if (found) return found;
+  }
+  return activeVersion();
 }
 
 function selectedSpecialist() {
@@ -55,9 +65,12 @@ let previewRevision = 0;
 function updateAudioVisibility() {
   const mode = form.elements.namedItem("input_mode");
   const audio = mode.value === "audio";
-  const version = activeVersion();
+  const version = selectedAudioVersion();
   const extra = selectedSpecialist();
   const standalone = Boolean(extra?.standalone);
+  if (audioVersionOverride) {
+    byId("audio-version-field").hidden = standalone || !catalog?.versions?.length;
+  }
   form.querySelector('[name="input_mode"][value="parameters"] ~ small').textContent = standalone ? extra.name : "First8";
   const speed = form.querySelector('[data-setting="chart.bpm"]');
   if (speed) {
@@ -76,7 +89,7 @@ function updateAudioVisibility() {
   const showControls = audio && (standalone || version?.style_controls);
   const adaptive = audio && (standalone || version?.adaptive);
   const follow = adaptive && form.elements.namedItem("model.audio_timing")?.value === "auto";
-  const extended = audio && (standalone || Boolean(version?.section_run));
+  const extended = audio && (standalone || Boolean(version?.section_run) || Boolean(version?.joint));
   byId("fit-option").hidden = !extended;
   const beats = form.querySelector('[data-setting="chart.beats"]');
   if (beats) {
@@ -314,6 +327,18 @@ function cancelSwitch() {
 function showModels(data) {
   catalog = data;
   const active = activeVersion();
+  const previousOverride = audioVersionOverride?.value || "";
+  if (audioVersionOverride) {
+    audioVersionOverride.replaceChildren(
+      new Option("跟随当前默认（" + (active?.name || "Audio8") + "）", ""),
+    );
+    for (const item of data.versions) {
+      audioVersionOverride.add(new Option(item.name, item.id));
+    }
+    if (data.versions.some((item) => item.id === previousOverride)) {
+      audioVersionOverride.value = previousOverride;
+    }
+  }
   const previous = specialist.value;
   const extras = data.specialists || [];
   specialist.replaceChildren(new Option("主模型", ""));
@@ -347,14 +372,18 @@ function showModels(data) {
     if (item.section_run) details.append(node("code", "乐段 " + item.section_run));
     if (item.policy_run) details.append(node("code", "定数 " + item.policy_run));
     const names = { placement: "落点", color: "音符", palette: "统计", gru: "GRU", sections: "乐段", policy: "定数",
+      rhythm: "节奏文法", joint: "联合模型",
       frontend: "分轨与段落", memory_placement: "乐句参考落点", memory_color: "乐句参考配色" };
     for (const [key, hash] of Object.entries(item.hashes)) {
-      if (hash) details.append(node("code", names[key] + " " + hash));
+      if (hash) details.append(node("code", (names[key] || key) + " " + hash));
     }
-    const button = node("button", current ? (data.pinned ? "已固定" : "固定此版本") : "切换至此版本");
+    const button = node(
+      "button",
+      item.test_only ? "仅参数指定（测试版）" : current ? (data.pinned ? "已固定" : "固定此版本") : "切换至此版本",
+    );
     button.type = "button";
     button.setAttribute("aria-label", button.textContent + " " + item.name);
-    button.disabled = current && data.pinned;
+    button.disabled = Boolean(item.test_only) || (current && data.pinned);
     button.addEventListener("click", () => {
       selected = item;
       byId("switch-text").textContent = "将 Audio8 固定为 " + item.name +
@@ -647,7 +676,11 @@ function cancelPreview() {
 }
 
 function requestParameters(settings) {
-  return specialist.value ? { settings, specialist: specialist.value } : { settings };
+  const result = specialist.value ? { settings, specialist: specialist.value } : { settings };
+  if (settings.input_mode === "audio" && audioVersionOverride?.value && !selectedSpecialist()?.standalone) {
+    result.audio_version = audioVersionOverride.value;
+  }
+  return result;
 }
 
 function onEdit() {
@@ -720,7 +753,7 @@ form.addEventListener("submit", async (event) => {
   await runAction(settings.render_video ? "正在生成谱面和 MP4…" : "正在生成谱面…", async () => {
     const payload = requestParameters(settings);
     if (!byId("fit-option").hidden && byId("fit-audio").checked) payload.fit_audio = true;
-    if (settings.input_mode === "audio" && catalog) payload.expected_version = catalog.active;
+    if (settings.input_mode === "audio" && catalog && !payload.audio_version) payload.expected_version = catalog.active;
     generated = await bridge.apiPost("generate", payload);
     showPreview("已生成", generated.tja, generated.changed_hits, generated.added_hits, generated.overtake_hits);
     const modelName = generated.base_model || generated.meter_units
@@ -744,7 +777,9 @@ form.addEventListener("submit", async (event) => {
       const tempo = generated.bpm_changes ? lo + "～" + hi + " BPM · 变速 " + generated.bpm_changes + " 次" : lo + " BPM";
       generationDetails.textContent += " · " + tempo + " · OFFSET " + generated.offset +
         " · " + generated.duration.toFixed(2) + " 秒 · 大饼（" + bigNames[generated.big_style] + "）" +
-        " " + generated.big_before + " → " + generated.big_after + "（调整 " + generated.big_changed + " 打）";
+        (generated.big_before != null
+          ? " " + generated.big_before + " → " + generated.big_after + "（调整 " + generated.big_changed + " 打）"
+          : "");
     }
     generationDetails.title = generated.base_model
       ? modelName + " · 基础模型 " + (generated.base_version?.startsWith("audio8-") ? "Audio8" : "First8")

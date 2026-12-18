@@ -34,6 +34,9 @@ class ChartGenerator:
             self._audio = AudioEightModel(LEGACY)
             self._warning = "模型文件缺失或损坏，暂用 R1。请检查安装包后重新选择版本。"
             self._pinned = False
+        self._audio_cache: dict[str, AudioEightModel] = {
+            self._audio.release.id: self._audio
+        }
 
     def _restore(self):
         if self._file is not None:
@@ -95,6 +98,24 @@ class ChartGenerator:
             "test_benchmark": score_report(test=True),
         }
 
+    def resolve_audio_release(self, version: str | None = None):
+        if version is None:
+            return self._audio.release
+        if not isinstance(version, str) or version not in RELEASES:
+            raise ChartConfigError("请选择列表中的 Audio8 版本。")
+        return RELEASES[version]
+
+    def _get_audio_model(self, version: str) -> AudioEightModel:
+        if version == self._audio.release.id:
+            return self._audio
+        cached = self._audio_cache.get(version)
+        if cached is not None:
+            return cached
+        candidate = AudioEightModel(RELEASES[version], self._data_dir)
+        candidate.check_optional_files()
+        self._audio_cache[version] = candidate
+        return candidate
+
     def switch(self, version: str, expected: str):
         if (
             not isinstance(version, str)
@@ -103,6 +124,10 @@ class ChartGenerator:
             or expected not in RELEASES
         ):
             raise ChartConfigError("请选择列表中的 Audio8 版本。")
+        if RELEASES[version].test_only:
+            raise ChartConfigError(
+                "R9 当前仅作为测试模型使用，不能设为全局默认。请在命令中用 模型=R9（或 R9）指定，或在生成页单次选择。"
+            )
         if not self._lock.acquire(blocking=False):
             raise InferenceBusyError("模型正在使用中，请稍后再切换。")
         try:
@@ -116,6 +141,7 @@ class ChartGenerator:
                 "",
                 self._file is not None,
             )
+            self._audio_cache[version] = candidate
             return self.catalog()
         finally:
             self._lock.release()
@@ -135,18 +161,23 @@ class ChartGenerator:
             if options.specialist is not None:
                 specialist = self._specialists[specialist_for(options.specialist).name]
             if chart.mode == "audio" and not isinstance(specialist, Mayoi):
-                if (
-                    options.expected_version is not None
-                    and options.expected_version != self._audio.release.id
+                if options.audio_version is not None:
+                    model = self._get_audio_model(options.audio_version)
+                else:
+                    if (
+                        options.expected_version is not None
+                        and options.expected_version != self._audio.release.id
+                    ):
+                        raise InferenceBusyError(
+                            "Audio8 版本已变更，请刷新模型版本后再生成。"
+                        )
+                    model = self._audio
+                if options.require_audio_controls and not (
+                    model.release.palette or model.release.joint
                 ):
-                    raise InferenceBusyError(
-                        "Audio8 版本已变更，请刷新模型版本后再生成。"
-                    )
-                if options.require_audio_controls and not self._audio.release.palette:
                     raise ChartConfigError(
                         "当前 Audio8 R1 不支持指定配色，请去掉风格和温度后重试。"
                     )
-                model = self._audio
             if on_start is not None:
                 on_start()
             if isinstance(specialist, Mayoi):
@@ -162,9 +193,13 @@ class ChartGenerator:
             if result.get("sections") and result["hits"] != updated["hits"]:
                 cuts = [0, *(segment["last"] for segment in result["sections"])]
                 updated["sections"] = summary(cuts, chart, updated["bars"])
-                if updated.get("calibration"):
+                if (
+                    updated.get("calibration")
+                    and isinstance(model, AudioEightModel)
+                    and model.release.policy
+                ):
                     updated["calibration"] = result["calibration"].copy()
-                    self._audio.measure_peak(chart, updated)
+                    model.measure_peak(chart, updated)
             return updated
         finally:
             self._lock.release()

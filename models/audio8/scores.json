@@ -361,6 +361,51 @@
         "awkward_16th": 0.0045839,
         "target_awkward_16th": 0.0082746
       }
+    },
+    "audio8-r9": {
+      "hashes": {
+        "placement": "",
+        "color": "",
+        "palette": "",
+        "gru": "",
+        "joint": "ebcafce30cbac5784ac37a86b0a7a24aeb00e0c7ad8139e954ea9d0243819714"
+      },
+      "scores": {
+        "big_rate": 0.0188065,
+        "big_near": 0.0497238,
+        "big_repeat": 0.1685083,
+        "target_big_rate": 0.0452293,
+        "target_big_near": 0.0,
+        "target_big_repeat": 0.3197279,
+        "big_f1": 0.2678945,
+        "big_all_f1": 0.2486402,
+        "hits": 42698,
+        "common": 30365,
+        "triples": 1003,
+        "onset": 0.7419308,
+        "color": 0.6165651,
+        "size": 0.9424008,
+        "note_macro": 0.2865892,
+        "triple": 0.3050847,
+        "five_correct": 12,
+        "fives": 80,
+        "seven_correct": 1,
+        "sevens": 21,
+        "switch_rate": 0.3518836,
+        "target_switch": 0.3612447,
+        "tv4": 0.14209,
+        "rhythm_jsd": 0.0273696,
+        "rhythm_bi_jsd": 0.0558917,
+        "bar_repeat": 0.3210343,
+        "target_bar_repeat": 0.3802555,
+        "awkward_16th": 0.006745,
+        "target_awkward_16th": 0.0082746,
+        "style_windows": 574,
+        "ordered": 261,
+        "stamina": 0.270154,
+        "balanced": 0.3091989,
+        "complex": 0.3468163
+      }
     }
   },
   "big_style": "natural"

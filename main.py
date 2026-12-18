@@ -240,6 +240,10 @@ class TjaGenerator(Star):
         parameters = {**payload, **settings.get("chart", {})}
         if "specialist" in payload:
             parameters["specialist"] = specialist_for(payload["specialist"]).name
+        if payload.get("audio_version"):
+            parameters["audio_version"] = self.model.resolve_audio_release(
+                payload["audio_version"]
+            ).id
         return config, parameters
 
     async def _read_request(self, config: Mapping, parameters: Mapping) -> ChartRequest:
@@ -449,12 +453,12 @@ class TjaGenerator(Star):
     def _page_options(config, chart, parameters, release):
         specialist = parameters.get("specialist")
         extended = chart.mode == "audio" and (
-            specialist == Mayoi.name or bool(release.sections)
+            specialist == Mayoi.name or bool(release.sections) or bool(release.joint)
         )
         fit = parameters.get("fit_audio", False)
         if type(fit) is not bool or (fit and not extended):
             raise ChartConfigError(
-                "按音频长度取拍数仅用于 Audio8 R5～R8 或里魔宵月音频配谱。"
+                "按音频长度取拍数仅用于 Audio8 R5～R9 或里魔宵月音频配谱。"
             )
         if extended and not fit and chart.beats > MAX_AUDIO_BEATS:
             raise ChartConfigError(
@@ -471,11 +475,16 @@ class TjaGenerator(Star):
     def _prepare_page_request(
         self, config: Mapping, chart: ChartRequest, parameters: Mapping
     ) -> tuple[ChartRequest, GenerationOptions]:
-        release = self.model.audio_release
+        audio_version = parameters.get("audio_version") or None
+        release = self.model.resolve_audio_release(audio_version)
         options = self._page_options(config, chart, parameters, release)
         if chart.mode != "audio" or chart.audio_path is None:
             return chart, options
-        options = replace(options, expected_version=release.id)
+        options = replace(
+            options,
+            audio_version=audio_version,
+            expected_version=None if audio_version else release.id,
+        )
         fit = parameters.get("fit_audio", False)
         follow = (options.specialist == Mayoi.name or release.adaptive) and config.get(
             "model", {}
@@ -700,6 +709,7 @@ class TjaGenerator(Star):
                 if (
                     chart.mode == "audio"
                     and options.specialist != Mayoi.name
+                    and options.audio_version is None
                     and payload.get("expected_version", options.expected_version)
                     != options.expected_version
                 ):
@@ -794,11 +804,11 @@ class TjaGenerator(Star):
             return chart, options
 
         # Detect the clock and section grids on the same audio that Audio8 will use.
-        release = self.model.audio_release
+        release = self.model.resolve_audio_release(spec.audio_version)
         if spec.big_style is not None:
             if not release.adaptive:
                 raise ChartConfigError(
-                    "大饼风格仅适用于 Audio8 R4～R8。请去掉大饼参数或联系管理员切换版本。"
+                    "大饼风格仅适用于 Audio8 R4～R9。请去掉大饼参数或联系管理员切换版本。"
                 )
             model_cfg["audio_big"] = spec.big_style
         raw_default_bpm = chart_cfg.get("bpm", 160.0)
@@ -881,7 +891,8 @@ class TjaGenerator(Star):
         return chart, replace(
             options,
             audio_pcm=pcm,
-            expected_version=release.id,
+            audio_version=spec.audio_version,
+            expected_version=None if spec.audio_version else release.id,
             require_audio_controls=spec.style is not None
             or spec.temperature is not None,
         )
@@ -962,6 +973,9 @@ class TjaGenerator(Star):
 
     async def _render_chat(self, event, spec: CommandSpec, audio: ChatAudio | None):
         notice = "已开始生成谱面视频，请稍候。"
+        if spec.audio_version:
+            release = self.model.resolve_audio_release(spec.audio_version)
+            notice = f"【{release.name}】{notice}"
         if isinstance(audio, SongAudio):
             if audio.full:
                 scope = "整首"

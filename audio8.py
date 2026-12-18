@@ -11,7 +11,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from . import calibration, peak, r7_pack, rhythm_lm, sections
+from . import audio8m, calibration, peak, r7_pack, rhythm_lm, sections
 from .accents import resize_notes
 from .audio_analysis import ANALYSIS_SAMPLE_RATE, AudioAnalysisError, decode_mono_pcm
 from .chart import BEATS_PER_MEASURE, ChartRequest, audio_difficulty_constant
@@ -193,6 +193,12 @@ class AudioEightModel:
             ASSETS / self.release.rhythm_run / "rhythm_lm.json", self.release.rhythm
         )
 
+    @cached_property
+    def _joint(self):
+        directory = ASSETS / self.release.directory
+        audio8m.load_manifest(directory, self.release.joint)
+        return load_cpu_session(directory / "audio8m.onnx", self.release.joint)
+
     def check_optional_files(self):
         """Detect a damaged optional bundle on startup without instantiating ONNX."""
         if self.release.frontend:
@@ -213,14 +219,32 @@ class AudioEightModel:
             (self.release.section_run, "sections.onnx", self.release.sections),
             (self.release.policy_run, "policy.json", self.release.policy),
             (self.release.rhythm_run, "rhythm_lm.json", self.release.rhythm),
+            (self.release.directory, "audio8m.onnx", self.release.joint),
         ):
             if digest:
                 data = (ASSETS / folder / name).read_bytes()
                 if hashlib.sha256(data).hexdigest() != digest:
                     raise ValueError(f"Audio8 模型文件校验失败 {name}")
+        if self.release.joint:
+            audio8m.load_manifest(ASSETS / self.release.directory, self.release.joint)
 
     def verify(self):
         """Run real graph calls before switching a live instance."""
+        if self.release.joint:
+            (logits,) = self._joint.run(
+                None,
+                {
+                    "audio_frames": np.zeros((1, TICKS, 255), np.float32),
+                    "chart_tokens": np.full((1, TICKS), audio8m.MASK_TOKEN, np.int64),
+                    "cond": np.zeros((1, audio8m.COND_DIM), np.float32),
+                },
+            )
+            if (
+                logits.shape != (1, TICKS, audio8m.NUM_CLASSES)
+                or not np.isfinite(logits).all()
+            ):
+                raise ValueError("Audio8-M 联合模型自检失败")
+            return
         channels = 255
         if self.release.frontend:
             nets, planner = self._stems
@@ -465,6 +489,8 @@ class AudioEightModel:
     ) -> dict:
         """Also used by the offline scorer with the frozen full-song feature cache."""
         seed = secrets.randbits(32) if options.seed == -1 else options.seed
+        if self.release.joint:
+            return self._generate_joint(mel, chart, options, seed)
         cond = self.condition(chart, options)
         windows = self.windows(mel, chart, cond)
         if self.release.sections and chart.measures > BARS:
@@ -637,4 +663,121 @@ class AudioEightModel:
             "hits": hits,
             "audio_name": chart.audio_name,
             **diagnostics,
+        }
+
+    def _window_ticks(self, mel, chart: ChartRequest, base: int, n: int):
+        start = base * 5.0 / chart.bpm - chart.offset
+        times_at_ticks = None
+        local_bpm = chart.bpm
+        variable = chart.beat_bpms or (
+            chart.bar_bpms and any(b != chart.bpm for b in chart.bar_bpms)
+        )
+        if variable:
+            first = base // CELLS
+            step = TICKS_PER_BEAT if chart.beat_bpms else CELLS
+            ticks = np.arange(0, TICKS + 1, step)
+            edges = [chart.seconds_at(first + i / CELLS) for i in ticks]
+            times_at_ticks = np.interp(np.arange(TICKS), ticks, edges) - chart.offset
+            elapsed = chart.seconds_at((base + n) / CELLS) - edges[0]
+            if elapsed > 0:
+                local_bpm = n * 5.0 / elapsed
+        frames = features_at_ticks(mel, start, chart.bpm, times=times_at_ticks)
+        return frames, local_bpm
+
+    def _sample_joint_tokens(
+        self,
+        mel,
+        chart: ChartRequest,
+        options: GenerationOptions,
+        seed: int,
+        bar_bias: float,
+    ) -> list[int]:
+        session = self._joint
+        grids = options.bar_subdivisions or (options.subdivision,) * chart.measures
+        length = chart.beats * TICKS_PER_BEAT
+        tokens = [0] * length
+        target_const = audio_difficulty_constant(options.source_constant, chart.level)
+        temp = audio8m.effective_temperature(options.temperature)
+        prev_last_hit = False
+        for base in range(0, length, TICKS):
+            n = min(TICKS, length - base)
+            frames, local_bpm = self._window_ticks(mel, chart, base, n)
+            valid = frames[0, :n, CENTER_VALID] > 0
+            if not valid.any():
+                prev_last_hit = False
+                continue
+            bar = base // CELLS
+            eligible = np.zeros(TICKS, dtype=bool)
+            bar_grids = grids[bar : bar + BARS]
+            window_mask = _grid_mask(valid.astype(np.float32), bar_grids, options)
+            eligible[:n] = valid & window_mask
+            if prev_last_hit:
+                eligible[0] = False
+            if not eligible.any():
+                prev_last_hit = False
+                continue
+            cond = audio8m.build_condition_vector(
+                local_bpm, chart.course, target_const, chart.level
+            )
+            sampled = audio8m.sample_maskgit_onnx(
+                session,
+                frames,
+                cond,
+                grid_mask=eligible,
+                bar_bias=bar_bias,
+                big_style=options.big_style,
+                style=options.style,
+                temperature=temp,
+                seed=seed + base,
+            )
+            for idx in range(n):
+                tokens[base + idx] = int(sampled[idx])
+            prev_last_hit = tokens[base + n - 1] > 0
+        return tokens
+
+    def _generate_joint(
+        self, mel, chart: ChartRequest, options: GenerationOptions, seed: int
+    ) -> dict:
+        notes_arr = self._sample_joint_tokens(
+            mel, chart, options, seed, audio8m.DEFAULT_BAR_BIAS
+        )
+        hits = len(notes_arr) - notes_arr.count(0)
+        if not hits:
+            notes_arr = self._sample_joint_tokens(mel, chart, options, seed, 0.0)
+            hits = len(notes_arr) - notes_arr.count(0)
+        if not hits:
+            raise AudioAnalysisError(
+                "所选拍段没有可用落点，请检查音频、BPM、偏移和总拍数。"
+            )
+        length = chart.beats * TICKS_PER_BEAT
+        bars = []
+        for i in range(0, length, CELLS):
+            raw = "".join(str(x) for x in notes_arr[i : i + CELLS])
+            bars.append(
+                _compact_dense_bar(raw)
+                if options.bar_subdivisions
+                else raw[:: CELLS // options.subdivision]
+            )
+        bpms = chart.beat_bpms or chart.bar_bpms or (chart.bpm,)
+        big_count = sum(1 for x in notes_arr if x >= 3)
+        return {
+            "tja": chart.render_tja(bars),
+            "bars": bars,
+            "model": self.release.run,
+            "model_version": self.release.id,
+            "model_name": self.release.name,
+            "color_style": options.style,
+            "temperature": options.temperature,
+            "seed": seed,
+            "beats": chart.beats,
+            "hits": hits,
+            "audio_name": chart.audio_name,
+            "big_style": options.big_style,
+            "big_before": big_count,
+            "big_after": big_count,
+            "big_changed": 0,
+            "bpm_range": [min(bpms), max(bpms)],
+            "bpm_changes": sum(a != b for a, b in itertools.pairwise(bpms)),
+            "offset": chart.offset,
+            "duration": chart.duration,
         }

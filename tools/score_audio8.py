@@ -171,11 +171,25 @@ def style_rates(model, mel, chart, options, balanced):
         if style != options.style:
             other = model.generate_features(mel, chart, replace(options, style=style))
             grid = np.array([int(t) for bar in other["bars"] for t in bar])
-            np.testing.assert_equal(grid > 0, balanced > 0)
-            np.testing.assert_equal(grid >= 3, balanced >= 3)
-        bits = grid[ticks] % 2
-        rates.append(float(np.mean(bits[pairs] != bits[pairs - 1])))
-    if rates != sorted(rates):
+            if not model.release.joint:
+                np.testing.assert_equal(grid > 0, balanced > 0)
+                np.testing.assert_equal(grid >= 3, balanced >= 3)
+        if model.release.joint:
+            cur_ticks = np.flatnonzero(grid)
+            cur_pairs = [
+                np.arange(a + 1, b)
+                for a, b in coloring.burst_bounds(cur_ticks * 3)
+                if b - a >= 3
+            ]
+            if not cur_pairs:
+                return None
+            idx = np.concatenate(cur_pairs)
+            bits = grid[cur_ticks] % 2
+            rates.append(float(np.mean(bits[idx] != bits[idx - 1])))
+        else:
+            bits = grid[ticks] % 2
+            rates.append(float(np.mean(bits[pairs] != bits[pairs - 1])))
+    if not model.release.joint and rates != sorted(rates):
         raise ValueError("Style ordering failed")
     return rates
 
@@ -254,20 +268,39 @@ def benchmark_inputs(root, split):
     return report, rows, truth, cases
 
 
-def score(root, split):
+def score(root, split, *, only=None, existing=None, ort_threads=1):
     report, rows, truth, cases = benchmark_inputs(root, split)
+    import onnxruntime as ort
     from tja import load_json
 
+    if existing is not None:
+        report["versions"] = dict(existing.get("versions", {}))
+        if "big_style" in existing:
+            report["big_style"] = existing["big_style"]
+
     predictions = {}
-    for release in releases.MEL_RELEASES.values():
+    targets = (
+        [releases.MEL_RELEASES[only]] if only else list(releases.MEL_RELEASES.values())
+    )
+    for release in targets:
         model = audio.AudioEightModel(release)
+        if release.joint and ort_threads > 1:
+            model.check_optional_files()
+            opts = ort.SessionOptions()
+            opts.intra_op_num_threads = ort_threads
+            opts.inter_op_num_threads = 1
+            model.__dict__["_joint"] = ort.InferenceSession(
+                (audio.ASSETS / release.directory / "audio8m.onnx").read_bytes(),
+                sess_options=opts,
+                providers=["CPUExecutionProvider"],
+            )
         model.verify()
         results = []
         rates = []
         for mel, chart, options in cases():
             res = model.generate_features(mel, chart, options)
             results.append([int(t) for bar in res["bars"] for t in bar])
-            if release.palette:
+            if release.palette or release.joint:
                 values = style_rates(model, mel, chart, options, np.array(results[-1]))
                 if values is not None:
                     rates.append(values)
@@ -289,32 +322,35 @@ def score(root, split):
         }
         if rates:
             entry["scores"]["style_windows"] = len(rates)
-            entry["scores"]["ordered"] = sum(len(set(row)) == 3 for row in rates)
+            entry["scores"]["ordered"] = sum(
+                row == sorted(row) and len(set(row)) == 3 for row in rates
+            )
             for name, value in zip(
                 coloring.STYLES, np.mean(rates, axis=0), strict=True
             ):
                 entry["scores"][name] = round(float(value), 7)
         report["versions"][release.id] = entry
-        print(release.id, entry["scores"])
-    baseline = predictions[releases.LEGACY.id]
-    for base, adaptive in (
-        (releases.STABLE, releases.ADAPTIVE),
-        (releases.EXPERIMENTAL, releases.ADAPTIVE_GRU),
-    ):
-        old, new = predictions[base.id], predictions[adaptive.id]
-        np.testing.assert_equal(old > 0, baseline > 0)
-        np.testing.assert_equal(old >= 3, baseline >= 3)
-        np.testing.assert_equal(new > 0, old > 0)
-        np.testing.assert_equal(new % 2, old % 2)
-    np.testing.assert_equal(
-        predictions[releases.ADAPTIVE.id] >= 3,
-        predictions[releases.ADAPTIVE_GRU.id] >= 3,
-    )
-    # The benchmark is one isolated window. Both song planners use R4 here.
-    for release in (releases.SECTIONAL, releases.CALIBRATED):
+        print(release.id, entry["scores"], flush=True)
+    if not only:
+        baseline = predictions[releases.LEGACY.id]
+        for base, adaptive in (
+            (releases.STABLE, releases.ADAPTIVE),
+            (releases.EXPERIMENTAL, releases.ADAPTIVE_GRU),
+        ):
+            old, new = predictions[base.id], predictions[adaptive.id]
+            np.testing.assert_equal(old > 0, baseline > 0)
+            np.testing.assert_equal(old >= 3, baseline >= 3)
+            np.testing.assert_equal(new > 0, old > 0)
+            np.testing.assert_equal(new % 2, old % 2)
         np.testing.assert_equal(
-            predictions[release.id], predictions[releases.ADAPTIVE.id]
+            predictions[releases.ADAPTIVE.id] >= 3,
+            predictions[releases.ADAPTIVE_GRU.id] >= 3,
         )
+        # The benchmark is one isolated window. Both song planners use R4 here.
+        for release in (releases.SECTIONAL, releases.CALIBRATED):
+            np.testing.assert_equal(
+                predictions[release.id], predictions[releases.ADAPTIVE.id]
+            )
     return report
 
 
@@ -323,8 +359,25 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--split", choices=("val", "test"), default="val")
+    parser.add_argument("--only", default=None)
+    parser.add_argument("--merge", action="store_true")
+    parser.add_argument("--ort-threads", type=int, default=1)
     args = parser.parse_args()
-    data = score(args.root, args.split)
-    with args.output.open("x", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-        f.write("\n")
+    existing = None
+    if args.merge and args.output.is_file():
+        existing = json.loads(args.output.read_text("utf-8"))
+    data = score(
+        args.root,
+        args.split,
+        only=args.only,
+        existing=existing,
+        ort_threads=args.ort_threads,
+    )
+    if args.merge:
+        args.output.write_text(
+            json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+    else:
+        with args.output.open("x", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.write("\n")

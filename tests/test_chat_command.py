@@ -377,7 +377,7 @@ class CommandParserTests(unittest.TestCase):
             "滚奏1",
             "超车2",
             "超车 模型=滚奏",
-            "R1",
+            "R99",
             "S",
             "S01",
             "S2",
@@ -388,8 +388,6 @@ class CommandParserTests(unittest.TestCase):
             "C1 模型=S1",
             "../S1",
             "audio8",
-            "audio8-r2",
-            "audio8-r4-gru",
             "first8",
             "main",
             "../swift32",
@@ -403,6 +401,42 @@ class CommandParserTests(unittest.TestCase):
                 self.assertRaises(chat_audio.CommandUsageError),
             ):
                 chat_audio.parse_tja_command("模型=" + item, has_audio=True)
+
+    def test_can_request_specific_audio8_release_versions(self):
+        for has_audio, args, expected in (
+            (True, "模型=R9", "audio8-r9"),
+            (True, "model=r9", "audio8-r9"),
+            (True, "版本=R9", "audio8-r9"),
+            (True, "9.5 R9", "audio8-r9"),
+            (False, "夏祭り R9", "audio8-r9"),
+            (False, "夏祭り 9.5 模型=R1", "audio8-r1"),
+            (True, "版本=r2 9.0", "audio8-r2"),
+            (True, "9.5 R4-GRU", "audio8-r4-gru"),
+            (True, "9.5 model=audio8-r7-d", "audio8-r7-d"),
+            (False, "夏祭り 片段 R8", "audio8-r8"),
+        ):
+            with self.subTest(args=args):
+                spec = chat_audio.parse_tja_command(args, has_audio=has_audio)
+                self.assertEqual(spec.audio_version, expected)
+                self.assertIsNone(spec.specialist)
+
+        combo = chat_audio.parse_tja_command("9.5 R9 超车", has_audio=True)
+        self.assertEqual(combo.audio_version, "audio8-r9")
+        self.assertEqual(combo.specialist, "超车")
+
+        for bad in (
+            (False, "180 9.5 模型=R9"),
+            (False, "180 9.5 版本=R1"),
+            (True, "9.5 模型=R9 版本=R2"),
+            (True, "9.5 R1 R9"),
+            (True, "10 模型=R9 模型=里魔宵月"),
+            (True, "9.5 版本=超车"),
+        ):
+            with (
+                self.subTest(bad=bad),
+                self.assertRaises(chat_audio.CommandUsageError),
+            ):
+                chat_audio.parse_tja_command(bad[1], has_audio=bad[0])
 
     def test_specialist_help_and_errors_use_only_public_names(self):
         for args, hint in (
@@ -435,8 +469,9 @@ class CommandParserTests(unittest.TestCase):
             "/tjalist 2",
             "/tjatja #1 -txt",
             "/tjar #1",
-            "R2～R8",
-            "R4～R8",
+            "/tja 夏祭り 模型=R9",
+            "R2～R9",
+            "R4～R9",
         ):
             with self.subTest(example=example):
                 self.assertIn(example, chat_audio.USAGE_TEXT)
@@ -1271,3 +1306,26 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         self.assertEqual(len(attempts), 2)
         video_seg = self._assert_notice_and_video(event)
         self.assertTrue(video_seg.file.startswith("base64://"))
+
+    def test_cmd_tja_can_select_r9_and_legacy_versions_without_changing_default(
+        self,
+    ):
+        wav_path = _write_test_wav(
+            self.data_dir / "version_override.wav", duration=12.0, bpm=170.0
+        )
+        chain = [_Reply(id="601", chain=[_Record(file="clip.wav", converted=wav_path)])]
+        for args, expected_id, label in (
+            ("170 8.5 模型=R9", "audio8-r9", "R9"),
+            ("170 8.5 R1", "audio8-r1", "R1"),
+        ):
+            event = _FakeEvent("/tja " + args, chain=chain)
+            with patch.object(
+                self.main_mod, "render_mp4", return_value=b"mp4"
+            ) as render:
+                self.assertEqual(self._run_command(event), [])
+            self.assertEqual(len(event.sent), 2)
+            self.assertIn(label, event.sent[0].chain[0].text)
+            self.assertIsInstance(event.sent[1].chain[0], _Video)
+            chart, _ = render.call_args.args
+            self.assertEqual(chart.model_version, expected_id)
+            self.assertEqual(self.plugin.model.audio_release.id, "audio8-r2")

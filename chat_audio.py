@@ -20,6 +20,7 @@ from urllib.request import url2pathname
 
 from .audio_analysis import MAX_MODEL_BPM, MIN_MODEL_BPM
 from .chart import ChartConfigError
+from .releases import is_audio_release_token, resolve_audio_release
 from .specialists import SPECIALISTS, Mayoi, specialist_for
 from .tja_bundle import ARCHIVES, MUSIC
 
@@ -102,7 +103,7 @@ _AUDIO_STYLES = {
     "复合": "complex",
 }
 _OPTION_NAME = re.compile(
-    r"(?:模型|model|大饼|温度|temp|temperature|bpm|星级?|定数|lv\.?|level|标题|title|tittle)[=＝:：]",
+    r"(?:模型|model|版本|version|大饼|温度|temp|temperature|bpm|星级?|定数|lv\.?|level|标题|title|tittle)[=＝:：]",
     re.IGNORECASE,
 )
 
@@ -114,6 +115,10 @@ USAGE_TEXT = (
     "/tja　引用语音或音乐，自动判拍制谱\n"
     "/tja 9.5 里　引用音频，生成定数 9.5 的里谱\n"
     "/tja 180 9.5 鬼　练习谱，180 BPM，定数 9.5\n"
+    "\n【指定模型版本（对比测试）】\n"
+    "/tja 夏祭り 模型=R9　单次使用 R9 · 联合遮罩（测试版，不改默认）\n"
+    "/tja 9.5 R2　引用音频时也可用 R1～R9 指定版本（含 R4-GRU、R7-D）\n"
+    "写法：模型=R9、版本=R1，或直接附带 R1～R9（不区分大小写）。\n"
     "\n【特化模型】每次任选一种\n"
     "/tja 10 超车　引用音频，只改变音符滚速\n"
     "/tja 10 滚奏　引用音频，尝试加入 32 分短连\n"
@@ -135,9 +140,9 @@ USAGE_TEXT = (
     "细分用【16，24】限定，可选 4、8、12、16、24、48。\n"
     "title=夏祭 只改视频标题。常规速度为 120～240 BPM。\n"
     "\n【搜歌或引用音频】可用 bpm=180 锁速\n"
-    "Audio8 版本由管理员设置。\n"
-    "R2～R8 可选偏体力、均衡、偏复合，温度=0.75（0.1～2.0）。\n"
-    "R4～R8 可自动跟拍。大饼=自然 也可改为关闭、克制或强调。"
+    "默认 Audio8 版本由管理员设置；R9 测试版须按需参数指定。\n"
+    "R2～R9 可选偏体力、均衡、偏复合，温度=0.75（0.1～2.0）。\n"
+    "R4～R9 可自动跟拍，大饼=自然 也可改为关闭、克制或强调。"
 )
 
 
@@ -161,6 +166,7 @@ class CommandSpec:
     temperature: float | None = None
     big_style: str | None = None
     specialist: str | None = None
+    audio_version: str | None = None
     song_query: str | None = None
     clip_only: bool = False
 
@@ -257,6 +263,7 @@ def _is_option(part: re.Match[str]) -> bool:
         token == "片段"
         or token.lower() in _ONI_KEYWORDS | _EDIT_KEYWORDS
         or token in _AUDIO_STYLES
+        or is_audio_release_token(token)
         or _OPTION_NAME.match(token)
         or _BPM_TOKEN.fullmatch(token)
         or _RATING_TOKEN.fullmatch(token)
@@ -334,6 +341,7 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
     bare_numbers: list[float] = []
     style = temperature = big_style = None
     specialist = None
+    audio_release = None
     for part in tokens:
         token = part[0]
         if part[1]:
@@ -360,14 +368,42 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
                 )
             clip_only = True
             continue
+        version_arg = re.fullmatch(r"(?:版本|version)[=＝:：](.*)", lower)
+        if version_arg:
+            if audio_release is not None:
+                raise CommandUsageError("Audio8 版本参数重复，请只指定一个版本。")
+            resolved = resolve_audio_release(version_arg[1])
+            if resolved is None:
+                raise CommandUsageError(
+                    "无法识别 Audio8 版本，可用：R1～R9、R4-GRU、R7-D（例如 版本=R9）。"
+                )
+            audio_release = resolved
+            continue
         model_arg = re.fullmatch(r"(?:模型|model)[=＝:：](.*)", lower)
         if model_arg or token in shortcuts:
+            arg_val = model_arg[1] if model_arg else token
+            resolved = resolve_audio_release(arg_val) if model_arg else None
+            if resolved is not None:
+                if audio_release is not None:
+                    raise CommandUsageError("Audio8 版本参数重复，请只指定一个版本。")
+                audio_release = resolved
+                continue
             if specialist is not None:
                 raise CommandUsageError("模型参数重复，请只指定一个特化模型。")
             try:
-                specialist = specialist_for(model_arg[1] if model_arg else token)
+                specialist = specialist_for(arg_val)
             except ChartConfigError as exc:
+                if model_arg:
+                    names = "、".join(model.name for model in SPECIALISTS)
+                    raise CommandUsageError(
+                        f"只能指定特化模型（{names}）或 Audio8 版本（R1～R9、R4-GRU、R7-D，例如 模型=R9）。省略模型参数即可使用默认版本。"
+                    ) from exc
                 raise CommandUsageError(str(exc)) from exc
+            continue
+        if (resolved := resolve_audio_release(token)) is not None:
+            if audio_release is not None:
+                raise CommandUsageError("Audio8 版本参数重复，请只指定一个版本。")
+            audio_release = resolved
             continue
         if has_audio and (match := re.fullmatch(r"大饼[=＝](.*)", token)):
             if big_style is not None:
@@ -424,6 +460,16 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
             continue
 
         raise CommandUsageError(f"无法识别参数「{token}」。\n{USAGE_TEXT}")
+
+    if audio_release is not None:
+        if not has_audio:
+            raise CommandUsageError(
+                "练习谱模式仅支持指定特化模型，Audio8 版本（如 R9）仅适用于音频或搜歌制谱。"
+            )
+        if specialist is Mayoi:
+            raise CommandUsageError(
+                "里魔宵月为独立主模型，不能与 Audio8 版本同时指定。"
+            )
 
     min_bpm = MIN_MODEL_BPM
     if specialist is Mayoi:
@@ -505,6 +551,7 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
         temperature=temperature,
         big_style=big_style,
         specialist=specialist.name if specialist else None,
+        audio_version=audio_release.id if audio_release else None,
         song_query=song_query,
         clip_only=clip_only,
     )
