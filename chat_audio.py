@@ -116,9 +116,10 @@ USAGE_TEXT = (
     "/tja 9.5 里　引用音频，生成定数 9.5 的里谱\n"
     "/tja 180 9.5 鬼　练习谱，180 BPM，定数 9.5\n"
     "\n【指定模型版本（对比测试）】\n"
+    "/tja 夏祭り 片段 模型=R10　单次试用乐句呼应，默认 16 分直拍\n"
     "/tja 夏祭り 模型=R9　单次使用 R9 · 联合遮罩（测试版，不改默认）\n"
-    "/tja 9.5 R2　引用音频时也可用 R1～R9 指定版本（含 R4-GRU、R7-D）\n"
-    "写法：模型=R9、版本=R1，或直接附带 R1～R9（不区分大小写）。\n"
+    "/tja 9.5 R2　引用音频时也可用 R1～R10 指定版本（含 R4-GRU、R7-D）\n"
+    "可写 模型=R10、版本=R1，或直接附带 R1～R10（不区分大小写）。\n"
     "\n【特化模型】每次任选一种\n"
     "/tja 10 超车　引用音频，只改变音符滚速\n"
     "/tja 10 滚奏　引用音频，尝试加入 32 分短连\n"
@@ -140,9 +141,9 @@ USAGE_TEXT = (
     "细分用【16，24】限定，可选 4、8、12、16、24、48。\n"
     "title=夏祭 只改视频标题。常规速度为 120～240 BPM。\n"
     "\n【搜歌或引用音频】可用 bpm=180 锁速\n"
-    "默认 Audio8 版本由管理员设置；R9 测试版须按需参数指定。\n"
-    "R2～R9 可选偏体力、均衡、偏复合，温度=0.75（0.1～2.0）。\n"
-    "R4～R9 可自动跟拍，大饼=自然 也可改为关闭、克制或强调。"
+    "默认 Audio8 版本由管理员设置。R9 和 R10 只供单次试用。\n"
+    "R2～R10 可选偏体力、均衡、偏复合，温度=0.75（0.1～2.0）。\n"
+    "R4～R10 可自动跟拍，大饼=自然 也可改为关闭、克制或强调。"
 )
 
 
@@ -375,7 +376,7 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
             resolved = resolve_audio_release(version_arg[1])
             if resolved is None:
                 raise CommandUsageError(
-                    "无法识别 Audio8 版本，可用：R1～R9、R4-GRU、R7-D（例如 版本=R9）。"
+                    "无法识别 Audio8 版本，可用：R1～R10、R4-GRU、R7-D（例如 版本=R9）。"
                 )
             audio_release = resolved
             continue
@@ -396,7 +397,7 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
                 if model_arg:
                     names = "、".join(model.name for model in SPECIALISTS)
                     raise CommandUsageError(
-                        f"只能指定特化模型（{names}）或 Audio8 版本（R1～R9、R4-GRU、R7-D，例如 模型=R9）。省略模型参数即可使用默认版本。"
+                        f"只能指定特化模型（{names}）或 Audio8 版本（R1～R10、R4-GRU、R7-D，例如 模型=R9）。省略模型参数即可使用默认版本。"
                     ) from exc
                 raise CommandUsageError(str(exc)) from exc
             continue
@@ -497,6 +498,12 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
         required = specialist.required_division if specialist else None
         if 32 in allowed_subdivisions and required != 32:
             raise CommandUsageError("只有「滚奏」支持 32 分音符，请加上 模型=滚奏。")
+        if (
+            audio_release
+            and audio_release.phrase_recipe
+            and not {4, 8, 16, 32}.intersection(allowed_subdivisions)
+        ):
+            raise CommandUsageError("R10 只支持直拍。请去掉细分限制或选用 R8、R9。")
         if required and required not in allowed_subdivisions:
             raise CommandUsageError(
                 f"「{specialist.name}」的音符限制须包含 {required}，请用【16，{required}】或省略限制。"

@@ -199,8 +199,16 @@ class AudioEightModel:
         audio8m.load_manifest(directory, self.release.joint)
         return load_cpu_session(directory / "audio8m.onnx", self.release.joint)
 
+    @cached_property
+    def _phrases(self):
+        from .r10 import PhraseDecoder
+
+        return PhraseDecoder(self)
+
     def check_optional_files(self):
         """Detect a damaged optional bundle on startup without instantiating ONNX."""
+        if self.release.phrase_recipe:
+            self._phrases.r8.check_optional_files()
         if self.release.frontend:
             r7_pack.load_pack(self._data_dir, verify_only=True)
         for folder, name, digest in (
@@ -230,6 +238,8 @@ class AudioEightModel:
 
     def verify(self):
         """Run real graph calls before switching a live instance."""
+        if self.release.phrase_recipe:
+            self._phrases.r8.verify()
         if self.release.joint:
             (logits,) = self._joint.run(
                 None,
@@ -516,7 +526,9 @@ class AudioEightModel:
     def measure_peak(self, chart, result):
         peak.annotate(chart, result, self._policy["peak"])
 
-    def _decode(self, windows, chart, options, seed, cond, action=None):
+    def _decode(
+        self, windows, chart, options, seed, cond, action=None, *, raw_tokens=False
+    ):
         _, color, run = self._runtime
         rng = np.random.default_rng(seed)
         grids = options.bar_subdivisions or (options.subdivision,) * chart.measures
@@ -587,6 +599,8 @@ class AudioEightModel:
                 history[0, -1], times[0, -1] = note, position
 
         hits = length - notes.count("0")
+        if raw_tokens and not hits:
+            return np.zeros(length, np.int8)
         if not hits:
             raise AudioAnalysisError(
                 "所选拍段没有可用落点，请检查音频、BPM、偏移和总拍数。"
@@ -635,6 +649,8 @@ class AudioEightModel:
                 }
             for t, note in zip(positions, colored):
                 notes[t] = str(note)
+        if raw_tokens:
+            return np.asarray(notes, dtype=np.int8)
         bars = []
         for i in range(0, length, CELLS):
             raw = "".join(notes[i : i + CELLS])
@@ -738,13 +754,15 @@ class AudioEightModel:
     def _generate_joint(
         self, mel, chart: ChartRequest, options: GenerationOptions, seed: int
     ) -> dict:
-        notes_arr = self._sample_joint_tokens(
-            mel, chart, options, seed, audio8m.DEFAULT_BAR_BIAS
-        )
+        if self.release.phrase_recipe:
+            notes_arr = self._phrases.generate(mel, chart, options, seed)
+        else:
+            notes_arr = self._sample_joint_tokens(
+                mel, chart, options, seed, audio8m.DEFAULT_BAR_BIAS
+            )
+            if not any(notes_arr):
+                notes_arr = self._sample_joint_tokens(mel, chart, options, seed, 0.0)
         hits = len(notes_arr) - notes_arr.count(0)
-        if not hits:
-            notes_arr = self._sample_joint_tokens(mel, chart, options, seed, 0.0)
-            hits = len(notes_arr) - notes_arr.count(0)
         if not hits:
             raise AudioAnalysisError(
                 "所选拍段没有可用落点，请检查音频、BPM、偏移和总拍数。"

@@ -404,6 +404,10 @@ class CommandParserTests(unittest.TestCase):
 
     def test_can_request_specific_audio8_release_versions(self):
         for has_audio, args, expected in (
+            (True, "模型=R10", "audio8-r10"),
+            (True, "9.5 r10", "audio8-r10"),
+            (False, "夏祭り 片段 模型=R10", "audio8-r10"),
+            (False, "夏祭り 版本=R10", "audio8-r10"),
             (True, "模型=R9", "audio8-r9"),
             (True, "model=r9", "audio8-r9"),
             (True, "版本=R9", "audio8-r9"),
@@ -425,6 +429,9 @@ class CommandParserTests(unittest.TestCase):
         self.assertEqual(combo.specialist, "超车")
 
         for bad in (
+            (False, "180 9.5 模型=R10"),
+            (True, "R9 R10"),
+            (True, "R10 【12，24】"),
             (False, "180 9.5 模型=R9"),
             (False, "180 9.5 版本=R1"),
             (True, "9.5 模型=R9 版本=R2"),
@@ -470,8 +477,9 @@ class CommandParserTests(unittest.TestCase):
             "/tjatja #1 -txt",
             "/tjar #1",
             "/tja 夏祭り 模型=R9",
-            "R2～R9",
-            "R4～R9",
+            "/tja 夏祭り 片段 模型=R10",
+            "R2～R10",
+            "R4～R10",
         ):
             with self.subTest(example=example):
                 self.assertIn(example, chat_audio.USAGE_TEXT)
@@ -945,6 +953,33 @@ class TjaCommandIntegrationTests(unittest.TestCase):
                 self.assertNotIn("bars", result)
         self.assertEqual(self.config["input_mode"], "parameters")
 
+    def test_page_uses_r10_only_for_the_request_with_an_override(self):
+        folder = self.data_dir / "files" / "audio_files"
+        folder.mkdir(parents=True)
+        _write_test_wav(folder / "pulse.wav", duration=6.0)
+        settings = {
+            "input_mode": "audio",
+            "audio_files": ["files/audio_files/pulse.wav"],
+            "chart": {"bpm": 180.0, "beats": 13, "offset": -0.3},
+            "model": {"subdivision": "auto", "seed": 17},
+        }
+        for override, version in (
+            ({"audio_version": "audio8-r10"}, "audio8-r10"),
+            ({}, "audio8-r2"),
+        ):
+            payload = {"settings": settings, "render_video": False, **override}
+            with patch.object(
+                self.main_mod.request,
+                "json",
+                AsyncMock(return_value=payload),
+                create=True,
+            ):
+                result = asyncio.run(self.plugin.generate())
+            self.assertEqual(result["model_version"], version)
+            self.assertIn("#MEASURE 1/4", result["tja"])
+            self.assertEqual(self.plugin.model.audio_release.id, "audio8-r2")
+            self.assertNotIn("audio_version", self.config)
+
     def test_page_does_not_fall_back_to_first8_for_invalid_audio(self):
         folder = self.data_dir / "files" / "audio_files"
         folder.mkdir(parents=True)
@@ -1307,7 +1342,7 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         video_seg = self._assert_notice_and_video(event)
         self.assertTrue(video_seg.file.startswith("base64://"))
 
-    def test_cmd_tja_can_select_r9_and_legacy_versions_without_changing_default(
+    def test_cmd_tja_can_select_trial_and_legacy_versions_without_changing_default(
         self,
     ):
         wav_path = _write_test_wav(
@@ -1315,6 +1350,7 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         )
         chain = [_Reply(id="601", chain=[_Record(file="clip.wav", converted=wav_path)])]
         for args, expected_id, label in (
+            ("170 8.5 模型=R10", "audio8-r10", "R10"),
             ("170 8.5 模型=R9", "audio8-r9", "R9"),
             ("170 8.5 R1", "audio8-r1", "R1"),
         ):

@@ -43,6 +43,8 @@ class ChartGenerator:
             try:
                 saved = json.loads(self._file.read_text("utf-8"))
                 release = RELEASES[saved["version"]]
+                if release.test_only:
+                    raise ValueError("测试版不能设为全局默认")
                 if saved["hashes"] != release.describe()["hashes"]:
                     raise ValueError("版本文件已变更")
                 return AudioEightModel(release, self._data_dir), "", True
@@ -125,8 +127,9 @@ class ChartGenerator:
         ):
             raise ChartConfigError("请选择列表中的 Audio8 版本。")
         if RELEASES[version].test_only:
+            tag = version.removeprefix("audio8-").upper()
             raise ChartConfigError(
-                "R9 当前仅作为测试模型使用，不能设为全局默认。请在命令中用 模型=R9（或 R9）指定，或在生成页单次选择。"
+                f"{tag} 仅供测试，不能设为全局默认。请在命令中用 模型={tag} 指定，或在生成页单次选择。"
             )
         if not self._lock.acquire(blocking=False):
             raise InferenceBusyError("模型正在使用中，请稍后再切换。")

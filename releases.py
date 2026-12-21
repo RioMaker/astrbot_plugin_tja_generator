@@ -35,6 +35,7 @@ class AudioRelease:
     rhythm: str = ""
     joint: str = ""
     test_only: bool = False
+    phrase_recipe: str = ""
 
     def load(self, root: Path):
         directory = root / self.directory
@@ -81,6 +82,9 @@ class AudioRelease:
         }
         if self.joint:
             hashes["joint"] = self.joint
+        if self.phrase_recipe:
+            hashes.update(RHYTHM_LM.describe()["hashes"])
+            hashes["phrase_recipe"] = self.phrase_recipe
         return {
             "id": self.id,
             "name": self.name,
@@ -93,6 +97,7 @@ class AudioRelease:
             "policy_run": self.policy_run,
             **({"test_only": True} if self.test_only else {}),
             **({"joint": True} if self.joint else {}),
+            **({"phrase": True} if self.phrase_recipe else {}),
             "hashes": hashes,
         }
 
@@ -195,6 +200,15 @@ JOINT_MASKED = AudioRelease(
     joint="ebcafce30cbac5784ac37a86b0a7a24aeb00e0c7ad8139e954ea9d0243819714",
     test_only=True,
 )
+PHRASE = replace(
+    JOINT_MASKED,
+    id="audio8-r10",
+    name="R10 · 乐句呼应（测试）",
+    date="2026-12-21",
+    description="单次选用。R8 节奏文法与 Audio8-M 联合判断两小节、四小节呼应和句尾变奏，保护长串和三连配色。按八小节处理，自动使用 16 分直拍。",
+    run="20261221-140835-audio8",
+    phrase_recipe="620aab6f5a7b56804359684e27d5db2c6095d6f09eba1ed86ba0271215f801c8",
+)
 # The historical offline scorer uses only a mono spectrogram cache.
 MEL_RELEASES = {
     r.id: r
@@ -210,7 +224,7 @@ MEL_RELEASES = {
         LEGACY,
     )
 }
-RELEASES = {**MEL_RELEASES, R7D.id: R7D}
+RELEASES = {**MEL_RELEASES, PHRASE.id: PHRASE, R7D.id: R7D}
 AUDIO_RELEASE_ALIASES = {
     "r1": LEGACY,
     "audio8-r1": LEGACY,
@@ -236,6 +250,8 @@ AUDIO_RELEASE_ALIASES = {
     "r9": JOINT_MASKED,
     "audio8-r9": JOINT_MASKED,
     "audio8m": JOINT_MASKED,
+    "r10": PHRASE,
+    "audio8-r10": PHRASE,
 }
 
 

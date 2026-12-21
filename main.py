@@ -458,7 +458,7 @@ class TjaGenerator(Star):
         fit = parameters.get("fit_audio", False)
         if type(fit) is not bool or (fit and not extended):
             raise ChartConfigError(
-                "按音频长度取拍数仅用于 Audio8 R5～R9 或里魔宵月音频配谱。"
+                "按音频长度取拍数仅用于 Audio8 R5～R10 或里魔宵月音频配谱。"
             )
         if extended and not fit and chart.beats > MAX_AUDIO_BEATS:
             raise ChartConfigError(
@@ -808,7 +808,7 @@ class TjaGenerator(Star):
         if spec.big_style is not None:
             if not release.adaptive:
                 raise ChartConfigError(
-                    "大饼风格仅适用于 Audio8 R4～R9。请去掉大饼参数或联系管理员切换版本。"
+                    "大饼风格仅适用于 Audio8 R4～R10。请去掉大饼参数或联系管理员切换版本。"
                 )
             model_cfg["audio_big"] = spec.big_style
         raw_default_bpm = chart_cfg.get("bpm", 160.0)

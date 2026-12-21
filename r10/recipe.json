@@ -1,0 +1,166 @@
+{
+  "profile": "confident",
+  "source_sha256": "ac379e95678e09335eb12d4d3203c71254d3e0fc197ff0c20928c590dd1101a3",
+  "skeleton": {
+    "source": {
+      "scale": 1.04,
+      "temp": 0.2
+    },
+    "lo": 0.1,
+    "hi": 0.7
+  },
+  "palette": {
+    "lengths": [
+      3
+    ],
+    "grammar": 4.0,
+    "size_threshold": -3.0,
+    "restraint": 4.0,
+    "prior": 8.0
+  },
+  "rhythm": {
+    "center": 0.4,
+    "slack": 0.12,
+    "floor": 0.3,
+    "protect": 0.04,
+    "max_edits": 5,
+    "join": 0.2
+  },
+  "fusion": {
+    "long": {
+      "weight": 4.0,
+      "blue": 2.5,
+      "switch": 0.5,
+      "lm": 1.0,
+      "blue_run": 1.5,
+      "alternate": 0.8,
+      "phrase": 0.0,
+      "solid_cost": 0.75,
+      "alt_extension": 0.0
+    },
+    "short": {
+      "pair_blue": 0.5,
+      "pair_switch": 2.0,
+      "triple_blue": 1.5,
+      "triple_switch": 1.5,
+      "prior": 4.0
+    },
+    "long_gru": 10.0,
+    "short_gru": 6.0
+  },
+  "adaptive": {
+    "goal": {
+      "level": 0.335,
+      "dependence": 0.46,
+      "energy": 0.025,
+      "difficulty": 0.035,
+      "density": 0.48
+    },
+    "local": 0.12,
+    "slack": 0.16,
+    "pull": 0.85,
+    "restore": -0.1,
+    "max_edits": 4
+  },
+  "timing": {
+    "pressure": 0.42,
+    "eighth": 0.195,
+    "center": 0.415,
+    "cap": 0.39,
+    "cost": 0.125,
+    "join": 0.31,
+    "dense_guard": 0.65,
+    "max_edits": 4,
+    "bridge": true,
+    "fill": 0.09,
+    "quiet": 0.215,
+    "loop": 0.135,
+    "release": true,
+    "guard": 0.36
+  },
+  "color": {
+    "mel": 0.75,
+    "vote": 1.0,
+    "hold": 3.0,
+    "blue": 1.75,
+    "lm": 1.0,
+    "switch": 0.15,
+    "blue_run": 2.5,
+    "alternate": 0.65,
+    "solid": 1.8,
+    "phrase": 0.0
+  },
+  "chosen": {
+    "2": {
+      "history": 0.0,
+      "mean": 1.0,
+      "mel": 0.0,
+      "bias": 0.1,
+      "keep": 0.0,
+      "change": 0.0
+    },
+    "3": {
+      "history": 1.0,
+      "mean": 0.75,
+      "prior": -0.35,
+      "bias": 0.3,
+      "keep": 0.55,
+      "change": -0.12,
+      "mel": 0.0
+    },
+    "local": {
+      "gain": 3.5,
+      "global_mix": 0.0,
+      "slack": 0.09,
+      "limit": 0.38
+    }
+  },
+  "selected": {
+    "preparation": {
+      "center": 0.37,
+      "direction": 0.35,
+      "last_bar": true
+    },
+    "selection": {
+      "limit": 1.08,
+      "risk": 0.26,
+      "ending": 0.36,
+      "extra": 1,
+      "cadence": 0.0,
+      "reserve": 2,
+      "local_limit": 0.0,
+      "phrase_first": true,
+      "period": 0.32
+    }
+  },
+  "settings": {
+    "prepare": {
+      "mix": 1.0,
+      "center": 0.405
+    },
+    "gate": {
+      "limit": 1.08,
+      "protect": 0.4,
+      "min_add": 0.26,
+      "blend": 0.12
+    },
+    "cadence": {
+      "floor": 0.77,
+      "gap": 0.02,
+      "bonus": 0.08,
+      "veto": 0.64
+    },
+    "density": {
+      "drop": 0.375,
+      "add": 0.545,
+      "local": 0.05,
+      "repeat": 0.025,
+      "contextual": 1.4
+    },
+    "tint": {
+      "weight": 0.05,
+      "threshold": 0.55,
+      "area": "window"
+    }
+  }
+}

@@ -368,11 +368,11 @@ function showModels(data) {
     card.append(title, node("p", item.description), node("small", item.date +
       (data.default === item.id ? " · 默认版本" : "") + " · " + item.id));
     const details = node("details", "");
-    details.append(node("summary", "训练批次与 SHA-256"), node("code", item.run));
+    details.append(node("summary", item.phrase ? "推理版本与 SHA-256" : "训练批次与 SHA-256"), node("code", item.run));
     if (item.section_run) details.append(node("code", "乐段 " + item.section_run));
     if (item.policy_run) details.append(node("code", "定数 " + item.policy_run));
     const names = { placement: "落点", color: "音符", palette: "统计", gru: "GRU", sections: "乐段", policy: "定数",
-      rhythm: "节奏文法", joint: "联合模型",
+      rhythm: "节奏文法", joint: "联合模型", phrase_recipe: "乐句配置",
       frontend: "分轨与段落", memory_placement: "乐句参考落点", memory_color: "乐句参考配色" };
     for (const [key, hash] of Object.entries(item.hashes)) {
       if (hash) details.append(node("code", (names[key] || key) + " " + hash));
@@ -755,6 +755,11 @@ form.addEventListener("submit", async (event) => {
     if (!byId("fit-option").hidden && byId("fit-audio").checked) payload.fit_audio = true;
     if (settings.input_mode === "audio" && catalog && !payload.audio_version) payload.expected_version = catalog.active;
     generated = await bridge.apiPost("generate", payload);
+    if (payload.audio_version && selectedAudioVersion()?.phrase && audioVersionOverride.value === payload.audio_version) {
+      audioVersionOverride.value = "";
+      updateAudioVisibility();
+      updateSummary();
+    }
     showPreview("已生成", generated.tja, generated.changed_hits, generated.added_hits, generated.overtake_hits);
     const modelName = generated.base_model || generated.meter_units
       ? generated.model_name
