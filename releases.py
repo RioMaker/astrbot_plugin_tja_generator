@@ -34,7 +34,6 @@ class AudioRelease:
     rhythm_run: str = ""
     rhythm: str = ""
     joint: str = ""
-    test_only: bool = False
     phrase_recipe: str = ""
 
     def load(self, root: Path):
@@ -95,7 +94,6 @@ class AudioRelease:
             "adaptive": self.adaptive,
             "section_run": self.section_run,
             "policy_run": self.policy_run,
-            **({"test_only": True} if self.test_only else {}),
             **({"joint": True} if self.joint else {}),
             **({"phrase": True} if self.phrase_recipe else {}),
             "hashes": hashes,
@@ -191,21 +189,20 @@ JOINT_MASKED = AudioRelease(
     id="audio8-r9",
     name="R9 · 联合遮罩（测试）",
     date="2026-12-18",
-    description="测试版。端到端 Conformer 遮罩联合模型（Audio8-M），同步生成落点、红蓝配色与大音符。仅支持通过参数指定（如 模型=R9 或生成页单次选择）用于对比测试。",
+    description="端到端 Conformer 遮罩联合模型（Audio8-M），同步生成落点、红蓝配色与大音符。",
     run="20261217-192908-audio8m-small-mel",
     placement="",
     color="",
     directory="20261217-192908-audio8m-small-mel",
     adaptive=True,
     joint="ebcafce30cbac5784ac37a86b0a7a24aeb00e0c7ad8139e954ea9d0243819714",
-    test_only=True,
 )
 PHRASE = replace(
     JOINT_MASKED,
     id="audio8-r10",
     name="R10 · 乐句呼应（测试）",
     date="2026-12-21",
-    description="单次选用。R8 节奏文法与 Audio8-M 联合判断两小节、四小节呼应和句尾变奏，保护长串和三连配色。按八小节处理，自动使用 16 分直拍。",
+    description="R8 节奏文法与 Audio8-M 联合判断两小节、四小节呼应和句尾变奏，保护长串和三连配色。按八小节处理，自动使用 16 分直拍，也可固定为 4、8、16 分。",
     run="20261221-140835-audio8",
     phrase_recipe="620aab6f5a7b56804359684e27d5db2c6095d6f09eba1ed86ba0271215f801c8",
 )

@@ -478,6 +478,7 @@ class CommandParserTests(unittest.TestCase):
             "/tjar #1",
             "/tja 夏祭り 模型=R9",
             "/tja 夏祭り 片段 模型=R10",
+            "省略版本时跟随管理员设置",
             "R2～R10",
             "R4～R10",
         ):
@@ -953,7 +954,51 @@ class TjaCommandIntegrationTests(unittest.TestCase):
                 self.assertNotIn("bars", result)
         self.assertEqual(self.config["input_mode"], "parameters")
 
-    def test_page_uses_r10_only_for_the_request_with_an_override(self):
+    def test_pinned_test_versions_apply_to_page_and_quoted_audio_without_overrides(
+        self,
+    ):
+        folder = self.data_dir / "files" / "audio_files"
+        folder.mkdir(parents=True)
+        wav = _write_test_wav(folder / "pulse.wav", duration=6.0)
+        settings = {
+            "input_mode": "audio",
+            "audio_files": ["files/audio_files/pulse.wav"],
+            "model": {"subdivision": "auto"},
+        }
+        for version in ("audio8-r10", "audio8-r9"):
+            switch = {
+                "version": version,
+                "expected": self.plugin.model.audio_release.id,
+            }
+            with patch.object(
+                self.main_mod.request,
+                "json",
+                AsyncMock(return_value=switch),
+                create=True,
+            ):
+                catalog = asyncio.run(self.plugin.switch_model())
+            self.assertEqual(catalog["active"], version)
+            self.assertTrue(catalog["pinned"])
+            payload = {"settings": settings, "fit_audio": True, "render_video": False}
+            with patch.object(
+                self.main_mod.request,
+                "json",
+                AsyncMock(return_value=payload),
+                create=True,
+            ):
+                result = asyncio.run(self.plugin.generate())
+            self.assertEqual(result["model_version"], version)
+            event = _FakeEvent(
+                "/tja 9.5",
+                chain=[_Reply(chain=[_Record(file="pulse.wav", converted=wav)])],
+            )
+            with patch.object(
+                self.main_mod, "render_mp4", return_value=b"mp4"
+            ) as render:
+                self.assertEqual(self._run_command(event), [])
+            self.assertEqual(render.call_args.args[0].model_version, version)
+
+    def test_page_checks_and_generates_with_one_time_override(self):
         folder = self.data_dir / "files" / "audio_files"
         folder.mkdir(parents=True)
         _write_test_wav(folder / "pulse.wav", duration=6.0)
@@ -964,19 +1009,25 @@ class TjaCommandIntegrationTests(unittest.TestCase):
             "model": {"subdivision": "auto", "seed": 17},
         }
         for override, version in (
-            ({"audio_version": "audio8-r10"}, "audio8-r10"),
+            ({"audio_version": "audio8-r10", "fit_audio": True}, "audio8-r10"),
             ({}, "audio8-r2"),
         ):
             payload = {"settings": settings, "render_video": False, **override}
-            with patch.object(
-                self.main_mod.request,
-                "json",
-                AsyncMock(return_value=payload),
-                create=True,
+            with (
+                patch.object(self.main_mod.request, "method", "POST"),
+                patch.object(
+                    self.main_mod.request,
+                    "json",
+                    AsyncMock(return_value=payload),
+                    create=True,
+                ),
             ):
+                report = asyncio.run(self.plugin.check())
+                self.assertEqual(report["generation_error"], "")
                 result = asyncio.run(self.plugin.generate())
             self.assertEqual(result["model_version"], version)
-            self.assertIn("#MEASURE 1/4", result["tja"])
+            if not override:
+                self.assertIn("#MEASURE 1/4", result["tja"])
             self.assertEqual(self.plugin.model.audio_release.id, "audio8-r2")
             self.assertNotIn("audio_version", self.config)
 

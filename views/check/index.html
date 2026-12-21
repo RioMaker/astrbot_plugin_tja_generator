@@ -147,7 +147,7 @@
           <span id="active-release">读取 Audio8 版本中…</span>
           <button id="refresh-models" type="button">刷新</button>
         </div>
-        <p class="explain">选择后会影响管理面板、QQ 引用音频和按歌名配谱。纯参数模式继续使用 First8。</p>
+        <p class="explain">所有版本（含测试版）均可固定为默认版本。保存后，生成页、QQ 引用音频和按歌名配谱都会跟随此版本。纯参数模式继续使用 First8。</p>
         <p id="model-status" class="status" role="status" aria-live="polite" hidden></p>
         <div id="release-list" class="release-list"></div>
         <div id="confirm-switch" hidden>
@@ -185,11 +185,11 @@
             </div>
             <div id="audio-fields" class="fields" hidden>
               <div class="field" id="audio-version-field">
-                <label class="field-name" for="audio-version-override">Audio8 版本（本次测试）</label>
+                <label class="field-name" for="audio-version-override">Audio8 版本（本次使用）</label>
                 <select id="audio-version-override">
                   <option value="">跟随当前默认版本</option>
                 </select>
-                <small>可单次选择 R10 乐句呼应、R9 联合遮罩或历史版本。R10 默认用 16 分直拍，生成后恢复跟随默认版本。</small>
+                <small>临时选择只用于本次生成。要更改默认版本，请到「模型版本」切换并保存，R9 和 R10 也可固定。</small>
               </div>
               <p id="audio-version" class="hint"></p>
               <label id="fit-option" hidden><input type="checkbox" id="fit-audio" checked> 按音频长度取拍数（本次，最多 180 秒）</label>

@@ -21,6 +21,7 @@ R5 = "audio8-r5"
 R6 = "audio8-r6"
 R8 = "audio8-r8"
 R9 = "audio8-r9"
+R10 = "audio8-r10"
 
 
 class RegistryTests(unittest.TestCase):
@@ -34,7 +35,7 @@ class RegistryTests(unittest.TestCase):
     def test_can_pin_default_and_restore_a_previous_version(self):
         self.assertEqual(self.generator.catalog()["active"], R2)
         self.assertFalse(self.generator.catalog()["pinned"])
-        for version in (R2, R4, R3, R4_GRU, R5, R6, R8, R3, R1, R2):
+        for version in (R2, R4, R3, R4_GRU, R5, R6, R8, R9, R10, R3, R1, R2):
             active = self.generator.catalog()["active"]
             result = self.generator.switch(version, active)
             self.assertTrue(result["pinned"])
@@ -77,11 +78,20 @@ class RegistryTests(unittest.TestCase):
                 self.assertLess(s["balanced"], s["complex"])
                 self.assertLessEqual(s["ordered"], s["style_windows"])
 
-    def test_test_only_r9_cannot_be_pinned_via_switch(self):
-        with self.assertRaises(chart_module.ChartConfigError):
-            self.generator.switch(R9, R2)
-        self.assertEqual(self.generator.catalog()["active"], R2)
-        self.assertFalse(self.state.exists())
+    def test_missing_joint_model_keeps_previous_pin(self):
+        self.generator.switch(R8, R2)
+        saved = self.state.read_bytes()
+        for version in (R9, R10):
+            with (
+                self.subTest(version=version),
+                patch.object(
+                    audio8.audio8m, "load_manifest", side_effect=FileNotFoundError
+                ),
+                self.assertRaises(FileNotFoundError),
+            ):
+                self.generator.switch(version, R8)
+            self.assertEqual(self.generator.catalog()["active"], R8)
+            self.assertEqual(self.state.read_bytes(), saved)
 
     def test_missing_optional_graph_on_restart_keeps_saved_pin(self):
         self.generator.switch(R3, R2)

@@ -190,7 +190,8 @@ export function renderSettings(form, data, upload) {
   document.getElementById(data.settings.render_video ? "output-mp4" : "output-tja").checked = true;
   for (const [id, fields] of Object.entries(groups)) {
     const container = document.getElementById(id + "-fields");
-    container.querySelectorAll(":scope > .field").forEach((field) => field.remove());
+    // Keep static controls such as the per-request Audio8 version selector.
+    container.querySelectorAll(":scope > [data-setting]").forEach((field) => field.remove());
     for (const field of fields) {
       const [group, key] = field[0].split(".");
       const meta = key ? data.schema[group].items[key] : data.schema[group];

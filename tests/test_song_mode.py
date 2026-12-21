@@ -340,6 +340,7 @@ class SongModeTests(unittest.IsolatedAsyncioTestCase):
     ):
         # Exercise the actual handler, model and notice with no network or FFmpeg encoding.
         self.fetch.stop()
+        await asyncio.to_thread(self.plugin.model.switch, "audio8-r10", "audio8-r2")
         with patch.object(
             self.plugin,
             "_render_chat",
@@ -361,6 +362,7 @@ class SongModeTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("1:01", event.sent[0].chain[0].text)
             self.assertIn("曲名 - 歌手", event.sent[0].chain[0].text)
             chart, bars = render.call_args.args
+            self.assertEqual(chart.model_version, "audio8-r10")
             self.assertEqual(
                 (chart.title, chart.course, chart.difficulty_constant),
                 ("我的标题", "Edit", 9.5),

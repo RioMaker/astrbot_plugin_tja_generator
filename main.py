@@ -419,7 +419,10 @@ class TjaGenerator(Star):
             )
         generation_error = ""
         try:
-            self._page_options(config, chart, parameters, self.model.audio_release)
+            release = self.model.resolve_audio_release(
+                parameters.get("audio_version") or None
+            )
+            self._page_options(config, chart, parameters, release)
         except ChartConfigError as exc:
             generation_error = str(exc)
         return json_response(

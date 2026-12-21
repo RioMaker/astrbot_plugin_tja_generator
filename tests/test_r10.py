@@ -41,7 +41,7 @@ class R10Tests(unittest.TestCase):
         cls.net = audio8.AudioEightModel(releases.PHRASE)
         cls.mel = audio8.features(cls.pcm)
 
-    def test_only_an_explicit_request_uses_the_trial(self):
+    def test_r10_can_be_used_once_or_pinned_and_restored(self):
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
             service = generator.ChartGenerator(base)
@@ -49,7 +49,7 @@ class R10Tests(unittest.TestCase):
             trial = next(
                 m for m in catalog["versions"] if m["id"] == self.opt.audio_version
             )
-            self.assertTrue(trial["test_only"])
+            self.assertIn("测试", trial["name"])
             self.assertEqual(trial["hashes"]["joint"], releases.JOINT_MASKED.joint)
             self.assertEqual(trial["hashes"]["rhythm"], releases.RHYTHM_LM.rhythm)
             path = base / "audio8-selection.json"
@@ -60,20 +60,21 @@ class R10Tests(unittest.TestCase):
             self.assertEqual(result["model_version"], trial["id"])
             self.assertGreater(result["hits"], 0)
             self.assertEqual(service.generate(self.chart, self.opt), result)
-            with self.assertRaisesRegex(chart_module.ChartConfigError, "R10"):
-                service.switch(trial["id"], "audio8-r8")
             self.assertEqual(path.read_bytes(), pinned)
             self.assertEqual(service.generate(self.chart, default), before)
-            self.assertEqual(
-                generator.ChartGenerator(base).audio_release, releases.RHYTHM_LM
-            )
-            # Even an external edit with valid hashes cannot activate a trial on restart.
-            path.write_text(
-                json.dumps({"version": trial["id"], "hashes": trial["hashes"]}), "utf8"
-            )
+            catalog = service.switch(trial["id"], "audio8-r8")
+            self.assertTrue(catalog["pinned"])
+            self.assertEqual(service.generate(self.chart, default), result)
             restored = generator.ChartGenerator(base)
-            self.assertFalse(restored.audio_release.test_only)
-            self.assertTrue(restored.catalog()["warning"])
+            self.assertEqual(restored.audio_release, releases.PHRASE)
+            self.assertEqual(restored.generate(self.chart, default), result)
+            saved = json.loads(path.read_bytes())
+            self.assertEqual(saved["hashes"], trial["hashes"])
+            saved["hashes"]["phrase_recipe"] = "stale"
+            path.write_text(json.dumps(saved), "utf8")
+            fallback = generator.ChartGenerator(base).catalog()
+            self.assertEqual(fallback["active"], "audio8-r1")
+            self.assertTrue(fallback["warning"])
 
     def test_hash_failure_does_not_replace_the_active_release(self):
         self.net.check_optional_files()

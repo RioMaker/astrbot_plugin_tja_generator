@@ -136,6 +136,9 @@ function updateAudioVisibility() {
   if (version?.hashes.frontend && !catalog.warning) {
     byId("audio-version").textContent += " R7-D 会先分析原曲的四条音轨和段落，生成时间较长。";
   }
+  if (version?.phrase && !catalog.warning) {
+    byId("audio-version").textContent += " R10 自动使用 16 分直拍，也可固定为 4、8、16 分。";
+  }
   if (version?.section_run && !catalog.warning) {
     byId("audio-version").textContent += version.policy_run
       ? " 超过 8 小节时，按最难的连续 4 小节校准定数。"
@@ -366,7 +369,7 @@ function showModels(data) {
     const title = node("h3", item.name);
     if (current) title.append(node("span", "使用中"));
     card.append(title, node("p", item.description), node("small", item.date +
-      (data.default === item.id ? " · 默认版本" : "") + " · " + item.id));
+      (data.default === item.id ? " · 内置默认" : "") + " · " + item.id));
     const details = node("details", "");
     details.append(node("summary", item.phrase ? "推理版本与 SHA-256" : "训练批次与 SHA-256"), node("code", item.run));
     if (item.section_run) details.append(node("code", "乐段 " + item.section_run));
@@ -379,11 +382,11 @@ function showModels(data) {
     }
     const button = node(
       "button",
-      item.test_only ? "仅参数指定（测试版）" : current ? (data.pinned ? "已固定" : "固定此版本") : "切换至此版本",
+      current ? (data.pinned ? "已固定" : "固定此版本") : "切换至此版本",
     );
     button.type = "button";
     button.setAttribute("aria-label", button.textContent + " " + item.name);
-    button.disabled = Boolean(item.test_only) || (current && data.pinned);
+    button.disabled = current && data.pinned;
     button.addEventListener("click", () => {
       selected = item;
       byId("switch-text").textContent = "将 Audio8 固定为 " + item.name +
@@ -413,6 +416,7 @@ async function syncModels(switchTo = null) {
     const data = switchTo
       ? await bridge.apiPost("models/switch", { version: switchTo.id, expected: catalog.active })
       : await bridge.apiGet("models");
+    if (switchTo && audioVersionOverride) audioVersionOverride.value = "";
     showModels(data);
     if (switchTo) modelStatus("已固定 " + activeVersion().name + "，后续音频生成将使用此版本。");
   } catch (error) {
@@ -721,6 +725,7 @@ async function loadSettings() {
     saved = data.settings;
     renderSettings(form, data, uploadFile);
     specialist.value = "";
+    if (audioVersionOverride) audioVersionOverride.value = "";
     ready = true;
     updateAudioVisibility();
     updateSummary();
@@ -755,7 +760,7 @@ form.addEventListener("submit", async (event) => {
     if (!byId("fit-option").hidden && byId("fit-audio").checked) payload.fit_audio = true;
     if (settings.input_mode === "audio" && catalog && !payload.audio_version) payload.expected_version = catalog.active;
     generated = await bridge.apiPost("generate", payload);
-    if (payload.audio_version && selectedAudioVersion()?.phrase && audioVersionOverride.value === payload.audio_version) {
+    if (payload.audio_version && audioVersionOverride.value === payload.audio_version) {
       audioVersionOverride.value = "";
       updateAudioVisibility();
       updateSummary();
