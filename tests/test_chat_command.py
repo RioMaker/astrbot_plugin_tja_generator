@@ -445,7 +445,7 @@ class CommandParserTests(unittest.TestCase):
             ):
                 chat_audio.parse_tja_command(bad[1], has_audio=bad[0])
 
-    def test_specialist_help_and_errors_use_only_public_names(self):
+    def test_specialist_errors_use_only_public_names(self):
         for args, hint in (
             ("【32】", "模型=滚奏"),
             ("模型=超车 【32】", "模型=滚奏"),
@@ -458,9 +458,9 @@ class CommandParserTests(unittest.TestCase):
                     chat_audio.parse_tja_command(args, has_audio=True)
                 self.assertIn(hint, str(caught.exception))
                 self.assertNotRegex(str(caught.exception), r"C1|S1")
-        self.assertNotRegex(chat_audio.USAGE_TEXT, r"C1|S1")
 
-    def test_help_covers_generation_import_and_history(self):
+    def test_readme_covers_generation_import_and_history(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
         for example in (
             "/tja 9 夏祭り",
             "/tja 夏祭り 9",
@@ -486,7 +486,7 @@ class CommandParserTests(unittest.TestCase):
             "R4～R10",
         ):
             with self.subTest(example=example):
-                self.assertIn(example, chat_audio.USAGE_TEXT)
+                self.assertIn(example, readme)
 
     def test_style_and_temperature_are_audio_only(self):
         for token, style in (
@@ -1074,15 +1074,11 @@ class TjaCommandIntegrationTests(unittest.TestCase):
             generate.assert_not_called()
         self.assertTrue(event.stopped)
         self.assertEqual(len(event.sent), 1)
-        self.assertEqual(len(event.sent[0].chain), 2)
-        help_text = event.sent[0].chain[1].text.strip()
-        self.assertEqual(help_text, chat_audio.USAGE_TEXT)
-        self.assertNotRegex(help_text, r"(?i)C1|S1|雨燕|swift32")
-        image = event.sent[0].chain[0]
+        (image,) = event.sent[0].chain
         self.assertIsInstance(image, Image)
         self.assertEqual(image.data, expected)
 
-    def test_cmd_tja_help_sends_image_and_usage_and_skips_audio(self):
+    def test_cmd_tja_help_sends_only_image_and_skips_audio(self):
         for event in (
             _FakeEvent("/tja help"),
             _FakeEvent("/tja 帮助", chain=[_Reply(chain=[_File(name="song.zip")])]),
@@ -1172,7 +1168,7 @@ class TjaCommandIntegrationTests(unittest.TestCase):
         for name in ("audio8-r1", "R3", "first8"):
             event = _FakeEvent("/tja 180 模型=" + name)
             (error,) = self._run_command(event)
-            self.assertIn("特化模型", error.chain[0].text)
+            self.assertEqual(error.chain[0].text, self.main_mod.USAGE_HINT)
             self.assertFalse(event.sent)
         self.assertEqual(self.plugin.model.audio_release.id, "audio8-r4-gru")
         self.assertEqual(saved.read_bytes(), pin)
@@ -1204,25 +1200,48 @@ class TjaCommandIntegrationTests(unittest.TestCase):
             np.abs(options.audio_pcm).max(), 320 / 32768, delta=0.001
         )
 
-    def test_cmd_tja_help_falls_back_to_text_if_image_send_fails(self):
-        for command in ("/tja", "/tja help", "/tja 帮助"):
-            with self.subTest(command=command):
+    def test_cmd_tja_failed_help_image_only_suggests_retry(self):
+        for command, chain in (
+            ("/tja", []),
+            ("/tja help", []),
+            ("/tja 帮助", []),
+            ("/tja", [_Reply(chain=[_Plain("你好")])]),
+        ):
+            with self.subTest(command=command, quoted=bool(chain)):
                 event = _FakeEvent(
                     command,
+                    chain=chain,
                     send_side_effect=lambda _: RuntimeError("image send failed"),
                 )
-                replies = self._run_command(event)
+                (reply,) = self._run_command(event)
                 self.assertEqual(event.sent, [])
+                (message,) = reply.chain
+                self.assertEqual(message.text, "帮助图发送失败，请稍后再试。")
+
+    def test_cmd_tja_bad_arguments_only_suggest_help(self):
+        for event in (
+            _FakeEvent("/tja 里"),
+            _FakeEvent("/tja 180 错误参数"),
+            _FakeEvent("/tja 180 9 10"),
+            _FakeEvent("/tja 999"),
+            _FakeEvent("/tja 180 里 鬼"),
+            _FakeEvent("/tja “夏祭り” 9 10"),
+            _FakeEvent("/tja 9 10", chain=[_Reply(chain=[_Record()])]),
+        ):
+            with (
+                self.subTest(command=event.message_str),
+                patch.object(self.main_mod, "fetch_song") as fetch,
+            ):
+                (reply,) = self._run_command(event)
+                fetch.assert_not_called()
+                self.assertTrue(event.stopped)
+                self.assertEqual(event.sent, [])
+                (message,) = reply.chain
                 self.assertEqual(
-                    [r.chain[0].text for r in replies], [chat_audio.USAGE_TEXT]
+                    message.text, "指令格式有误，请发送 /tja 帮助 查看用法。"
                 )
 
-    def test_cmd_tja_invalid_or_busy_sends_only_error(self):
-        invalid = _FakeEvent("/tja 里")
-        errors = self._run_command(invalid)
-        self.assertEqual(invalid.sent, [])
-        self.assertEqual([e.chain[0].text for e in errors], [chat_audio.USAGE_TEXT])
-
+    def test_cmd_tja_busy_sends_only_error(self):
         busy = _FakeEvent("/tja 180")
         with self.plugin.model._lock:
             errors = self._run_command(busy)

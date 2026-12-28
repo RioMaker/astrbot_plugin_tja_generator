@@ -356,6 +356,11 @@ class ImportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chart.course, "Oni")
         self.assertFalse(chart.audio_path.parent.exists())
 
+    async def test_invalid_pack_arguments_only_suggest_help(self):
+        event = self.quoted("#2 #3")
+        self.assertEqual(await self.run_command(event), [self.main.USAGE_HINT])
+        self.assertFalse(event.sent)
+
     async def test_invalid_packs_and_foreign_group_do_not_generate(self):
         with (
             patch.object(self.plugin.model, "generate", side_effect=AssertionError),

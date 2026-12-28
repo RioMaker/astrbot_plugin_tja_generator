@@ -58,9 +58,13 @@ def chat_scope(event) -> str:
     return hashlib.sha256(json.dumps(key).encode()).hexdigest()
 
 
+class InvalidRecordNumber(ChartConfigError):
+    """A malformed record ID or page number, distinct from a missing record."""
+
+
 def _number(value: object) -> int:
     if not re.fullmatch(r"[1-9][0-9]{0,17}", str(value)):
-        raise ChartConfigError("请选择有效的谱面编号。")
+        raise InvalidRecordNumber("请选择有效的谱面编号。")
     return int(value)
 
 
@@ -309,7 +313,9 @@ class ChartHistory:
 
     def page(self, page=1, *, scope: str | None = None, name: str = "") -> dict:
         page = _number(page)
-        if page > 100000000 or scope == "":
+        if page > 100000000:
+            raise InvalidRecordNumber("页码超出范围。")
+        if scope == "":
             raise ChartConfigError("无法读取该页或识别当前会话。")
         where, args = "", []
         if scope is not None:

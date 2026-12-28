@@ -109,51 +109,9 @@ _OPTION_NAME = re.compile(
     re.IGNORECASE,
 )
 
-USAGE_TEXT = (
-    "【生成新谱】参数用空格隔开\n"
-    "/tja 夏祭り　按歌名制谱，默认整首，冷却中自动选段\n"
-    "/tja 9 夏祭り 和 /tja 夏祭り 9 都是定数 9\n"
-    "歌名带数字可把定数放前面，如 /tja 9 Song 2，或用 /tja “Song 2” 9\n"
-    "/tja 夏祭り 片段　只做片段，不占整首机会\n"
-    "歌手写在歌名后，纯数字歌名用 /tja 歌名=180\n"
-    "/tja　引用语音或音乐，自动判拍制谱\n"
-    "/tja 9.5 里　引用音频，生成定数 9.5 的里谱\n"
-    "/tja 180 9.5 鬼　练习谱，180 BPM，定数 9.5\n"
-    "\n【Audio8 版本（可选）】\n"
-    "省略版本时跟随管理员设置，指定版本只对本次生效。\n"
-    "/tja 夏祭り 片段 模型=R10　乐句呼应，默认 16 分直拍\n"
-    "/tja 夏祭り 模型=R9　联合遮罩\n"
-    "/tja 9.5 R2　引用音频时也可用 R1～R10 指定版本（含 R4-GRU、R7-D）\n"
-    "可写 模型=R10、版本=R1，或直接附带 R1～R10（不区分大小写）。\n"
-    "\n【特化模型】每次任选一种\n"
-    "/tja 10 超车　引用音频，只改变音符滚速\n"
-    "/tja 10 滚奏　引用音频，尝试加入 32 分短连\n"
-    "搜歌和练习谱请写 模型=超车 或 模型=滚奏。\n"
-    "滚奏可省略细分，指定时须含 32，如【16，32】。\n"
-    "/tja 10 模型=里魔宵月　变拍练习谱，默认 105 BPM。\n"
-    "也可引用音频。请省略细分、配色和大饼参数。\n"
-    "\n【播放已有谱包】临时播放，不存档\n"
-    "引用含 TJA 和 OGG/MP3 的 ZIP、7z、RAR 或 TAR 发 /tja\n"
-    "/tja #2 里　播放包内第 2 份 TJA 的里谱\n"
-    "\n【本群或当前私聊的生成记录】\n"
-    "/tjalist　查看编号，翻页用 /tjalist 2\n"
-    "/tjatja #1　下载 .tja 原谱，默认 -tja\n"
-    "/tjatja #1 -txt　仅改后缀为 .txt\n"
-    "/tjar #1　重播原谱，缺配乐时可引用音频再发\n"
-    "取谱和重播都能把 #1 换成完整曲名。\n"
-    "\n【制谱参数】\n"
-    "定数 2.0～11.1 或 1～10 星，谱种选鬼或里。\n"
-    "细分用【16，24】限定，可选 4、8、12、16、24、48。\n"
-    "title=夏祭 只改视频标题。常规速度为 120～240 BPM。\n"
-    "\n【搜歌或引用音频】可用 bpm=180 锁速\n"
-    "管理员可在「TJA生成器 → 模型版本」固定默认版本，含 R9 和 R10 测试版。\n"
-    "R2～R10 可选偏体力、均衡、偏复合，温度=0.75（0.1～2.0）。\n"
-    "R4～R10 可自动跟拍，大饼=自然 也可改为关闭、克制或强调。"
-)
-
 
 class CommandUsageError(ChartConfigError):
-    """Raised when /tja command arguments are missing or invalid."""
+    """Raised when chat command arguments are missing or invalid."""
 
 
 class ChatAudioError(RuntimeError):
@@ -227,10 +185,7 @@ def parse_tja_export(message_str: str) -> tuple[str, str]:
         extension = flag[1].lower()
         query = query[: flag.start()].rstrip()
     if not query or re.fullmatch(r"[#＃]\s*\d+\s+-\S+", query):
-        raise CommandUsageError(
-            "请用 /tjatja 1、/tjatja #1 或 /tjatja 曲名 取谱，/tjalist 查看编号。\n"
-            "末尾可加 -tja（默认）或 -txt，例如 /tjatja #1 -txt。"
-        )
+        raise CommandUsageError("缺少谱面编号或曲名，或取谱选项无效。")
     return query, extension
 
 
@@ -514,7 +469,7 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
             bare_numbers.append(float(token))
             continue
 
-        raise CommandUsageError(f"无法识别参数「{token}」。\n{USAGE_TEXT}")
+        raise CommandUsageError(f"无法识别参数「{token}」。")
 
     if audio_release is not None:
         if not has_audio:
@@ -568,18 +523,16 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
         # When audio is quoted, BPM is auto-detected; bare number is difficulty constant/star rating.
         if len(bare_numbers) == 1:
             if rating is not None:
-                raise CommandUsageError(f"参数过多。\n{USAGE_TEXT}")
+                raise CommandUsageError("参数过多。")
             rating = bare_numbers[0]
         elif len(bare_numbers) == 2 and bpm is None and rating is None:
             # Tolerate legacy "<bpm> <rating>" ordering if user explicitly typed both numbers.
             if min_bpm <= bare_numbers[0] <= MAX_MODEL_BPM:
                 bpm, rating = bare_numbers[0], bare_numbers[1]
             else:
-                raise CommandUsageError(
-                    f"音频会自动识别 BPM，直接填写定数即可。\n{USAGE_TEXT}"
-                )
+                raise CommandUsageError("音频会自动识别 BPM，直接填写定数即可。")
         elif len(bare_numbers) >= 2:
-            raise CommandUsageError(f"参数过多。\n{USAGE_TEXT}")
+            raise CommandUsageError("参数过多。")
     else:
         for num in bare_numbers:
             if bpm is None:
@@ -587,7 +540,7 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
             elif rating is None:
                 rating = num
             else:
-                raise CommandUsageError(f"参数过多。\n{USAGE_TEXT}")
+                raise CommandUsageError("参数过多。")
 
     if bpm is not None:
         if not math.isfinite(bpm) or not min_bpm <= bpm <= MAX_MODEL_BPM:
@@ -595,7 +548,7 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
                 f"BPM 需要在 {int(min_bpm)}～{int(MAX_MODEL_BPM)} 之间。"
             )
     elif not has_audio:
-        raise CommandUsageError(USAGE_TEXT)
+        raise CommandUsageError("练习谱需要指定 BPM。")
 
     level: int | None = None
     constant: float | None = None

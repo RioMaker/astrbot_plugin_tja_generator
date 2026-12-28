@@ -45,11 +45,11 @@ from .chart import (
     migrate_generation_settings,
 )
 from .chat_audio import (
-    USAGE_TEXT,
     ChatAudio,
     ChatAudioError,
     ChatChart,
     CommandSpec,
+    CommandUsageError,
     audio_message_id,
     extract_chat_audio,
     extract_command_args,
@@ -60,7 +60,7 @@ from .chat_audio import (
 from .first8 import GenerationOptions
 from .generation_limits import GenerationLimits, Limits, run_worker
 from .generator import ChartGenerator, InferenceBusyError
-from .history import ChartHistory, archive_limit, chat_scope
+from .history import ChartHistory, InvalidRecordNumber, archive_limit, chat_scope
 from .page_config import apply_page_settings, page_defaults, visible_schema
 from .sections import bar_pressures
 from .song_source import SongAudio, fetch_song
@@ -70,6 +70,7 @@ from .video import VideoRenderError, reference_audio_gain, render_mp4
 
 PLUGIN_NAME = "astrbot_plugin_tja_generator"
 HELP_IMAGE = Path(__file__).resolve().parent / "assets" / "tja-help.png"
+USAGE_HINT = "指令格式有误，请发送 /tja 帮助 查看用法。"
 MAX_AUDIO_BYTES = 500 * 1024 * 1024
 MAX_SOUND_BYTES = 20 * 1024 * 1024
 CHAT_VIDEO_RETENTION_SECONDS = 600
@@ -942,21 +943,14 @@ class TjaGenerator(Star):
             if notice is not None:
                 await asyncio.wrap_future(notice)
 
-    async def _send_help_image(self, event: AstrMessageEvent) -> bool:
+    async def _send_help_image(self, event: AstrMessageEvent) -> str | None:
         try:
             data = await asyncio.to_thread(HELP_IMAGE.read_bytes)
-            await event.send(
-                MessageChain(
-                    [
-                        Comp.Image.fromBytes(data),
-                        Comp.Plain(f"\n{USAGE_TEXT}"),
-                    ]
-                )
-            )
-            return True
+            await event.send(MessageChain([Comp.Image.fromBytes(data)]))
+            return None
         except Exception:  # noqa: BLE001
-            logger.exception("发送太鼓谱面帮助图失败，改用文字帮助")
-            return False
+            logger.exception("发送太鼓谱面帮助图失败")
+            return "帮助图发送失败，请稍后再试。"
 
     async def _send_video(
         self, event: AstrMessageEvent, video_path: Path, video_bytes: bytes
@@ -1042,7 +1036,7 @@ class TjaGenerator(Star):
             if isinstance(audio, ChatChart):
                 return await self._import_video(event, audio, raw_args, folder)
             if not raw_args and audio is None:
-                return None if await self._send_help_image(event) else USAGE_TEXT
+                return await self._send_help_image(event)
 
             spec = parse_tja_command(raw_args, has_audio=audio is not None)
             reservation = (
@@ -1076,14 +1070,17 @@ class TjaGenerator(Star):
         if raw_args.casefold() in {"help", "帮助"} or (
             not raw_args and not has_audio_or_reply(event)
         ):
-            if not await self._send_help_image(event):
-                yield event.plain_result(USAGE_TEXT)
+            error = await self._send_help_image(event)
+            if error:
+                yield event.plain_result(error)
             return
 
         limits = Limits.from_config(self.config)
         try:
             with self.jobs.slot(limits):
                 error = await self._chat_job(event, raw_args, limits)
+        except CommandUsageError:
+            error = USAGE_HINT
         except (
             ChatAudioError,
             AudioAnalysisError,
@@ -1138,6 +1135,8 @@ class TjaGenerator(Star):
                 )
                 if data["page"] < data["pages"]:
                     text += f" 下一页 /tjalist {data['page'] + 1}"
+        except InvalidRecordNumber:
+            text = USAGE_HINT
         except ChartConfigError:
             text = "请在原会话发送 /tjalist 或 /tjalist 2 查看记录。"
         except Exception:  # noqa: BLE001
@@ -1156,7 +1155,7 @@ class TjaGenerator(Star):
             if query.startswith("歌名="):
                 query = query[3:].strip()
                 if not query:
-                    raise ChartConfigError("请在 歌名= 后填写完整曲名。")
+                    raise CommandUsageError("请在 歌名= 后填写完整曲名。")
         matches = await run_worker(self.history.page, scope=scope, name=query)
         if not matches["count"]:
             raise ChartConfigError("本会话没有这个曲名。请用 /tjalist 查找编号。")
@@ -1190,6 +1189,8 @@ class TjaGenerator(Star):
                     url = "base64://" + b64encode(payload).decode("ascii")
                 attachment = Comp.File(name=path.name, file=str(path), url=url)
                 await event.send(MessageChain([attachment]))
+        except (CommandUsageError, InvalidRecordNumber):
+            yield event.plain_result(USAGE_HINT)
         except ChartConfigError as exc:
             yield event.plain_result(str(exc))
         except Exception:  # noqa: BLE001
@@ -1265,13 +1266,13 @@ class TjaGenerator(Star):
         event.stop_event()
         query = extract_command_args(event.message_str, "tjar")
         if not query:
-            yield event.plain_result(
-                "请用 /tjar #1 或 /tjar 曲名 重播，/tjalist 查看编号。"
-            )
+            yield event.plain_result(USAGE_HINT)
             return
         try:
             with self.jobs.slot(Limits.from_config(self.config)):
                 await self._replay_chat(event, query)
+        except InvalidRecordNumber:
+            yield event.plain_result(USAGE_HINT)
         except (ChartConfigError, InferenceBusyError, VideoRenderError) as exc:
             yield event.plain_result(str(exc))
         except Exception:  # noqa: BLE001

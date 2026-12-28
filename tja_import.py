@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .chart import MAX_SONG_SECONDS, ChartConfigError, ChartRequest
-from .chat_audio import ChatChart, detect_audio_magic
+from .chat_audio import ChatChart, CommandUsageError, detect_audio_magic
 from .tja_bundle import MAX_CHART, MUSIC, PackError, decode_chart
 
 _COURSES = ("Easy", "Normal", "Hard", "Oni", "Edit")
@@ -39,9 +39,7 @@ def _options(args: str) -> tuple[int, str | None]:
         elif course is None and token in _ALIASES:
             course = _ALIASES[token]
         else:
-            raise ChartConfigError(
-                "引用谱包发 /tja 即可。可用 /tja 里 选难度，/tja #2 选包内第二份谱。"
-            )
+            raise CommandUsageError("谱包播放只接受一份谱面编号和一种难度。")
     return number or 1, course
 
 

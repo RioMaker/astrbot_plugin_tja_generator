@@ -221,14 +221,36 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.tja(1), original)
         self.assertEqual(self.store.page()["count"], 1)
 
-    async def test_export_invalid_options_show_usage_without_sending_a_file(self):
+    async def test_invalid_history_commands_only_suggest_help(self):
         self.save()
-        for query in ("-txt", "-tja", "#1 -pdf", "#1 -txt -tja", "#1 -../txt"):
-            with self.subTest(query=query):
-                event = _FakeEvent(f"/tjatja {query}")
-                (usage,) = await self.command(event, "cmd_tjatja")
-                self.assertIn("-tja", usage)
-                self.assertIn("-txt", usage)
+        for command in (
+            "/tjatja",
+            "/tjatja -txt",
+            "/tjatja -tja",
+            "/tjatja #1 -pdf",
+            "/tjatja #1 -txt -tja",
+            "/tjatja #1 -../txt",
+            "/tjatja 歌名=",
+            "/tjatja #0",
+            "/tjar",
+            "/tjar #abc",
+            "/tjalist abc",
+            "/tjalist 100000001",
+        ):
+            with self.subTest(command=command):
+                event = _FakeEvent(command)
+                handler = "cmd_" + command.split()[0][1:]
+                self.assertEqual(
+                    await self.command(event, handler), [self.main.USAGE_HINT]
+                )
+                self.assertFalse(event.sent)
+
+    async def test_missing_record_still_points_to_the_list(self):
+        for command in ("tjatja", "tjar"):
+            with self.subTest(command=command):
+                event = _FakeEvent(f"/{command} #42")
+                (reply,) = await self.command(event, f"cmd_{command}")
+                self.assertIn("/tjalist", reply)
                 self.assertFalse(event.sent)
 
     async def test_download_by_numeric_title_and_onebot_transport(self):
@@ -276,9 +298,6 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("私密谱", error)
             self.assertNotIn("后台谱", error)
             self.assertFalse(event.sent)
-        (usage,) = await self.command(_FakeEvent("/tjatja"), "cmd_tjatja")
-        self.assertIn("/tjatja 1", usage)
-        self.assertIn("/tjalist", usage)
 
     async def test_download_disambiguates_titles_and_cleans_up_failed_send(self):
         self.save(title="Echo")

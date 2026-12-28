@@ -10,6 +10,7 @@ from unittest.mock import patch
 import numpy as np
 from test_chart import SCHEMA, defaults
 from test_chat_command import (
+    Image,
     _FakeConfig,
     _FakeContext,
     _FakeEvent,
@@ -337,7 +338,7 @@ class SongModeTests(unittest.IsolatedAsyncioTestCase):
         for cmd in ("/tja 夏祭り", "/tja 9 夏祭り", "/tja 夏祭り 9"):
             event = SongEvent(cmd, chain=[_Reply(chain=[_Record(file="unknown")])])
             with patch.object(chat_audio, "_try_component_fetch") as download:
-                self.assertIn("只能选一种", (await self.command(event))[0])
+                self.assertEqual(await self.command(event), [self.main.USAGE_HINT])
                 download.assert_not_called()
         self.assertFalse(self.calls)
         self.assertEqual(self.plugin.jobs.active, 0)
@@ -362,7 +363,9 @@ class SongModeTests(unittest.IsolatedAsyncioTestCase):
             for cmd in ("/tja", "/tja 帮助"):
                 event = SongEvent(cmd)
                 self.assertEqual(await self.command(event), [])
-                self.assertIn("按歌名", event.sent[0].chain[1].text)
+                (reply,) = event.sent
+                (image,) = reply.chain
+                self.assertIsInstance(image, Image)
             self.settings["max_concurrent"] = 2
             self.render.side_effect = None
             second = SongEvent(sender="2000", group_id="123")
