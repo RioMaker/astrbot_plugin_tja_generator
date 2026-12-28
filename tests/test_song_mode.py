@@ -43,6 +43,73 @@ class SongEvent(_FakeEvent):
 
 
 class SongParserTests(unittest.TestCase):
+    def test_rating_before_or_after_multiword_song(self):
+        for title in (
+            "夏祭り",
+            "Bad Apple!! feat. nomico",
+            "Fly 2 the Moon",
+            "Song 2",
+            "Track 01 02",
+            "Summer 2024",
+            "99 Luftballons",
+            "24 小时 2",
+        ):
+            with self.subTest(title=title):
+                first = chat_audio.parse_tja_command(f"9 {title}", has_audio=False)
+                last = chat_audio.parse_tja_command(f"{title} 9", has_audio=False)
+                self.assertEqual(first, last)
+                self.assertEqual(first.song_query, title)
+                self.assertEqual((first.level, first.difficulty_constant), (9, 9.0))
+                self.assertIsNone(first.bpm)
+
+    def test_leading_rating_keeps_numbers_and_respects_explicit_song_names(self):
+        for args, title in (
+            ("9.5　Route 180 里", "Route 180"),
+            ("9.5 2 Minutes 9 里", "2 Minutes 9"),
+            ("9.5 歌名=180 里", "180"),
+            ('9.5 "鬼 片段 2 title=曲名" 里', "鬼 片段 2 title=曲名"),
+            ("9.5 “R9” 里", "R9"),
+            ("“2 Minutes 9” 9.5 里", "2 Minutes 9"),
+        ):
+            with self.subTest(args=args):
+                spec = chat_audio.parse_tja_command(args, has_audio=False)
+                self.assertEqual(spec.song_query, title)
+                self.assertEqual((spec.difficulty_constant, spec.course), (9.5, "Edit"))
+                self.assertIsNone(spec.custom_title)
+                self.assertIsNone(spec.bpm)
+
+    def test_rating_prefix_does_not_turn_options_or_practice_into_songs(self):
+        for args in (
+            "9",
+            "9 里",
+            "9 片段",
+            "9 R9",
+            "9 【16，24】",
+            "9 歌名=",
+            '9 "未闭合',
+            "12 夏祭り",
+            "9 夏祭り 定数=8",
+        ):
+            with (
+                self.subTest(args=args),
+                self.assertRaises(chat_audio.CommandUsageError),
+            ):
+                chat_audio.parse_tja_command(args, has_audio=False)
+        for args, audio, query, bpm in (
+            ("180 9", False, None, 180),
+            ("9 模型=里魔宵月", False, None, 105),
+            ("9 里", True, None, None),
+            ("9 滚奏", True, None, None),
+            ("180 超车 9", True, None, 180),
+            ("夏祭り 180 9", False, "夏祭り", 180),
+            ("夏祭り 模型=里魔宵月 105 9", False, "夏祭り", 105),
+        ):
+            with self.subTest(args=args):
+                spec = chat_audio.parse_tja_command(args, has_audio=audio)
+                self.assertEqual(
+                    (spec.song_query, spec.bpm, spec.level), (query, bpm, 9)
+                )
+
     def test_plain_song_titles_keep_spaces_punctuation_and_artist(self):
         for title in (
             "千本桜",
@@ -78,6 +145,11 @@ class SongParserTests(unittest.TestCase):
             (spec.specialist, spec.allowed_subdivisions), ("滚奏", (16, 32))
         )
         self.assertEqual(spec.custom_title, "标题 1")
+        first = chat_audio.parse_tja_command(
+            '9.5 Bad Apple!! (Live) 片段 bpm=180 里 【16， 32】 模型=滚奏 偏复合 温度=0.8 大饼=自然 title="标题 1"',
+            has_audio=False,
+        )
+        self.assertEqual(first, spec)
 
     def test_numeric_and_reserved_names_do_not_steal_existing_commands(self):
         for name in ("180", "鬼", "片段", "help", "帮助"):
@@ -254,11 +326,19 @@ class SongModeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.command(SongEvent()), [])
         self.assertIsNone(self.calls[-1][1])
 
+    async def test_both_orders_send_the_complete_song_to_search(self):
+        for cmd in ("/tja 9 Song 2 片段", "/TJA Song 2 9 片段"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(await self.command(SongEvent(cmd)), [])
+                self.assertEqual(self.calls[-1], ("Song 2", 30))
+                self.assertEqual(self.render.await_args.args[1].difficulty_constant, 9)
+
     async def test_conflicting_audio_is_rejected_before_any_download(self):
-        event = SongEvent(chain=[_Reply(chain=[_Record(file="unknown")])])
-        with patch.object(chat_audio, "_try_component_fetch") as download:
-            self.assertIn("只能选一种", (await self.command(event))[0])
-            download.assert_not_called()
+        for cmd in ("/tja 夏祭り", "/tja 9 夏祭り", "/tja 夏祭り 9"):
+            event = SongEvent(cmd, chain=[_Reply(chain=[_Record(file="unknown")])])
+            with patch.object(chat_audio, "_try_component_fetch") as download:
+                self.assertIn("只能选一种", (await self.command(event))[0])
+                download.assert_not_called()
         self.assertFalse(self.calls)
         self.assertEqual(self.plugin.jobs.active, 0)
 

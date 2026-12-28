@@ -89,6 +89,8 @@ _COMMAND_TOKEN = re.compile(
     r"(【[^】]*】|\[[^\]]*\]|（[^）]*）|\([^)]*\))|[^\s【\[（(]+|[【\[（(]"
 )
 _NUMBER_TOKEN = re.compile(r"^\d+(?:\.\d+)?$")
+_MODEL_ARG = re.compile(r"(?:模型|model)[=＝:：](.*)", re.IGNORECASE)
+_MIN_RATING, _MAX_RATING = 1.0, 11.1
 _HASH_LIKE_STEM = re.compile(r"^[0-9a-f_-]{16,}$", re.IGNORECASE)
 _SUPPORTED_NOTE_DIVISIONS = frozenset({4, 8, 12, 16, 24, 32, 48})
 _SONG_QUOTES = {'"': '"', "'": "'", "“": "”", "‘": "’"}
@@ -110,6 +112,8 @@ _OPTION_NAME = re.compile(
 USAGE_TEXT = (
     "【生成新谱】参数用空格隔开\n"
     "/tja 夏祭り　按歌名制谱，默认整首，冷却中自动选段\n"
+    "/tja 9 夏祭り 和 /tja 夏祭り 9 都是定数 9\n"
+    "歌名带数字可把定数放前面，如 /tja 9 Song 2，或用 /tja “Song 2” 9\n"
     "/tja 夏祭り 片段　只做片段，不占整首机会\n"
     "歌手写在歌名后，纯数字歌名用 /tja 歌名=180\n"
     "/tja　引用语音或音乐，自动判拍制谱\n"
@@ -197,7 +201,7 @@ class ChatChart:
 
 def rating_to_level_and_constant(value: float) -> tuple[int, float]:
     """Convert star rating or chart constant (1..11.1) into (level 1..10, constant 2.0..11.1)."""
-    if not math.isfinite(value) or not 1.0 <= value <= 11.1:
+    if not _MIN_RATING <= value <= _MAX_RATING:
         raise CommandUsageError("星级/定数应为 1～11.1（定数去掉小数点后为星数）。")
     level = min(10, max(1, math.floor(value)))
     constant = round(max(2.0, value), 2)
@@ -273,16 +277,49 @@ def _is_option(part: re.Match[str]) -> bool:
     )
 
 
-def _song_length(parts: list[re.Match[str]], *, explicit: bool) -> int:
-    if not parts or (not explicit and _is_option(parts[0])):
+def _legacy_song_bpm(value: float, parts: list[re.Match[str]]) -> bool:
+    if MIN_MODEL_BPM <= value <= MAX_MODEL_BPM:
+        return True
+    return Mayoi.min_bpm <= value < MIN_MODEL_BPM and any(
+        (model := _MODEL_ARG.fullmatch(part[0])) and model[1] == Mayoi.name
+        for part in parts
+    )
+
+
+def _song_length(
+    parts: list[re.Match[str]], *, explicit: bool, rating_first: bool
+) -> int:
+    if not parts:
         return 0
+    # A title like "99 Luftballons" needs a rating or an explicit name.
+    # Pure numbers and options must still go to the BPM/audio parser.
+    numeric_start = not explicit and _NUMBER_TOKEN.fullmatch(parts[0][0])
+    if numeric_start:
+        if all(_is_option(part) for part in parts[1:]):
+            return 0
+    elif not explicit and _is_option(parts[0]):
+        return 0
+
     # Read options from the end, keeping embedded words/numbers in the title.
     end = len(parts)
+    bare_count = 0
+    named_rating = False
     while end > 1 and _is_option(parts[end - 1]):
         word = parts[end - 1][0]
-        if word.isdecimal() and len(word) >= 4:  # Years, e.g. "Summer 2024".
-            break
+        if _NUMBER_TOKEN.fullmatch(word):
+            if rating_first or named_rating or (word.isdecimal() and len(word) >= 4):
+                break
+            # "Song 2 9" means Song 2 at 9. Preserve legacy "Song 180 9".
+            if bare_count and (
+                bare_count >= 2 or not _legacy_song_bpm(float(word), parts)
+            ):
+                break
+            bare_count += 1
+        elif _RATING_TOKEN.fullmatch(word):
+            named_rating = True
         end -= 1
+    if numeric_start and not (rating_first or named_rating or bare_count):
+        return 0
     return end
 
 
@@ -291,6 +328,15 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
     custom_title: str | None = None
     song_query = None
     clip_only = False
+    # Set aside a possible rating before parsing quoted names and title=.
+    # With no song this remains an ordinary numeric argument, as before.
+    leading_rating = None
+    fields = text.split(maxsplit=1)
+    if len(fields) == 2 and _NUMBER_TOKEN.fullmatch(fields[0]):
+        value = float(fields[0])
+        if _MIN_RATING <= value <= _MAX_RATING:
+            leading_rating, text = value, fields[1]
+
     # Also accept older quoted commands, including titles containing option text.
     if text and text[0] in _SONG_QUOTES:
         if has_audio:
@@ -323,24 +369,31 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
     tokens = list(_COMMAND_TOKEN.finditer(text))
     # Only a supplied clip makes a bare model name unambiguous, even as
     # the first argument. Keep song searches and explicit titles intact.
-    shortcuts = _SPECIALIST_NAMES if has_audio and not explicit else ()
-    if song_query is None and not (tokens and tokens[0][0] in shortcuts):
-        count = _song_length(tokens, explicit=bool(explicit))
+    shortcuts = _SPECIALIST_NAMES if has_audio else ()
+    if has_audio:
+        if explicit or (
+            tokens and tokens[0][0] not in shortcuts and not _is_option(tokens[0])
+        ):
+            raise CommandUsageError(_SONG_AUDIO_CONFLICT)
+    elif song_query is None:
+        count = _song_length(
+            tokens, explicit=bool(explicit), rating_first=leading_rating is not None
+        )
         if count:
             song_query = " ".join(text[: tokens[count - 1].end()].split())
             tokens = tokens[count:]
     if song_query is not None:
-        if has_audio:
-            raise CommandUsageError(_SONG_AUDIO_CONFLICT)
         if not 1 <= len(song_query) <= 120:
             raise CommandUsageError("歌名需要 1～120 个字符。")
         has_audio = True
 
     bpm: float | None = None
-    rating: float | None = None
+    rating = leading_rating if song_query is not None else None
     course: str | None = None
     allowed_subdivisions: tuple[int, ...] | None = None
     bare_numbers: list[float] = []
+    if leading_rating is not None and song_query is None:
+        bare_numbers.append(leading_rating)
     style = temperature = big_style = None
     specialist = None
     audio_release = None
@@ -381,7 +434,7 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
                 )
             audio_release = resolved
             continue
-        model_arg = re.fullmatch(r"(?:模型|model)[=＝:：](.*)", lower)
+        model_arg = _MODEL_ARG.fullmatch(lower)
         if model_arg or token in shortcuts:
             arg_val = model_arg[1] if model_arg else token
             resolved = resolve_audio_release(arg_val) if model_arg else None
@@ -491,7 +544,8 @@ def parse_tja_command(raw_args: str, *, has_audio: bool) -> CommandSpec:
             not has_audio
             and bpm is None
             and (
-                not bare_numbers or (len(bare_numbers) == 1 and bare_numbers[0] <= 11.1)
+                not bare_numbers
+                or (len(bare_numbers) == 1 and bare_numbers[0] <= _MAX_RATING)
             )
         ):
             bpm = Mayoi.default_bpm

@@ -462,6 +462,9 @@ class CommandParserTests(unittest.TestCase):
 
     def test_help_covers_generation_import_and_history(self):
         for example in (
+            "/tja 9 夏祭り",
+            "/tja 夏祭り 9",
+            "/tja 9 Song 2",
             "/tja 夏祭り 片段",
             "/tja 歌名=180",
             "/tja 9.5 里",
